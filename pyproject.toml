@@ -1,0 +1,39 @@
+[project]
+name = "lacopro"
+version = "0.1.0"
+description = "Autonomous crypto trading agent with event-driven orchestration."
+authors = [{ name = "Laco Team", email = "dev@laco.pro" }]
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "fastapi>=0.112",
+    "uvicorn[standard]>=0.30",
+    "httpx>=0.27",
+    "pydantic-settings>=2.3",
+    "sqlmodel>=0.0.16",
+    "greenlet>=3.0",
+    "apscheduler>=3.10",
+    "aiosqlite>=0.20",
+    "structlog>=24.1",
+    "python-dotenv>=1.0",
+    "tenacity>=8.4"
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "black",
+    "ruff",
+    "mypy"
+]
+
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
