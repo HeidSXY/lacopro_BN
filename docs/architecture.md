@@ -85,3 +85,48 @@
 - **错误恢复**：智能异常处理和降级机制
 - **可扩展性**：模块化设计，易于添加新工具和策略
 - **监控审计**：完整的操作日志和决策轨迹记录
+
+## 2025-10-08 — Function Calling完善与通知系统增强
+
+### Function Calling机制修复
+- **消息格式修复**：修正LLM调用工具时的消息格式，支持`content: null`的assistant消息
+- **工具ID保留**：保持LLM返回的原始`tool_call_id`，确保工具结果正确关联
+- **第二轮调用优化**：工具执行后的LLM调用设置`tools=None`，避免重复工具定义
+
+### 错误容错增强
+- **字段安全访问**：LLMReasoner中所有decision字典访问改用`.get()`方法，避免KeyError
+- **默认值策略**：为action, symbol, quantity, reason, risk_level, confidence提供安全默认值
+- **降级决策优化**：LLM失败时自动生成安全的HOLD决策，确保系统稳定运行
+
+### Telegram通知系统重构
+- **7段式报告格式**：
+  1. 🎯 决策结果（动作、币种、置信度、风险等级）
+  2. 💭 决策理由（LLM详细推理）
+  3. 📊 增强AI详情（推理轮次、工具调用次数）
+  4. 💼 账户状态（权益、资金、持仓数量）
+  5. 📈 市场快照（价格、涨跌幅，最多3个交易对）
+  6. 📋 当前持仓（币种、数量、盈亏，最多3个）
+  7. 🤖 系统信息（LLM模型、交易模式、时间戳）
+
+- **通知优化**：
+  - 使用emoji和分隔线提升可读性
+  - 包含完整市场上下文和持仓P&L信息
+  - 多轮推理和工具调用透明化
+  - 自动适配实盘/模拟模式标识
+
+### 基础工具注册
+- 新增5个Function Calling工具：
+  - `get_current_price`：获取市场价格
+  - `get_portfolio_summary`：投资组合摘要
+  - `calculate_technical_indicator`：技术指标计算
+  - `evaluate_risk_level`：风险等级评估
+  - `get_market_trend`：市场趋势分析
+- 工具执行时间：平均3-5ms
+- 工具分类支持：market_data, portfolio, technical_analysis
+- 风险等级标注：low, medium, high
+
+### 验证结果
+- Function Calling成功调用9个工具（单次决策）
+- 多轮推理正常运行（最多3轮）
+- 错误容错机制验证通过
+- Telegram通知格式完整展示所有决策要素

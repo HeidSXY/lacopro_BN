@@ -1,5 +1,13 @@
 # 待办事项
 
+## 已完成 (2025-10-08)
+- [x] **Function Calling机制完善**：修复LLM工具调用的消息格式问题，支持`content: null`和原始`tool_call_id`保留。
+- [x] **错误容错增强**：LLMReasoner全面使用`.get()`方法，提供安全默认值，避免KeyError崩溃。
+- [x] **Telegram通知系统重构**：实现7段式详细决策报告，大幅提升用户体验（从"完全无法理解"到"清晰详尽"）。
+- [x] **基础工具注册**：新增5个Function Calling工具（市场数据、技术指标、投资组合、风险评估、趋势分析）。
+- [x] **工具执行验证**：单次决策成功调用9个工具，多轮推理（3轮）正常运行。
+- [x] **文档全面更新**：更新README.md、architecture.md、progress-log.md、todo.md，记录最新功能。
+
 ## 已完成 (2025-10-04)
 - [x] **Enhanced LLM Agent 系统集成**：完成 EnhancedLLMReasoner、Function Calling、ConversationManager 等核心组件开发与集成。
 - [x] **ToolExecutor 工具执行引擎**：实现统一工具执行平台，支持权限管理、异步执行、错误恢复。

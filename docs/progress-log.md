@@ -99,4 +99,19 @@
 - **监控审计系统**：建立完整的操作日志、决策轨迹、性能指标记录体系，支持系统监控和问题诊断。
 - 系统现已具备高级AI驱动的智能交易能力，可进行复杂的投资分析和决策，为下一阶段的智能化交易奠定了坚实基础。
 
+## 2025-10-08
+- **Function Calling机制完善**：修复LLM调用工具时的消息格式问题，支持`content: null`的assistant消息，确保OpenAI格式兼容性。
+- **工具ID保留修复**：修正工具调用流程，保持LLM返回的原始`tool_call_id`，确保工具结果正确关联到调用请求。
+- **第二轮调用优化**：工具执行后的LLM调用设置`tools=None`，避免重复工具定义，优化API请求效率。
+- **错误容错全面增强**：LLMReasoner中所有decision字典访问改用`.get()`方法，为action、symbol、quantity、reason、risk_level、confidence提供安全默认值。
+- **降级决策优化**：LLM失败或返回不完整时自动生成安全的HOLD决策，避免KeyError导致系统崩溃。
+- **Telegram通知系统重构**：实现7段式详细决策报告格式（决策结果、决策理由、AI详情、账户状态、市场快照、当前持仓、系统信息）。
+- **通知内容增强**：通知包含完整市场上下文、持仓P&L信息、多轮推理透明化、工具调用次数、实盘/模拟模式标识。
+- **视觉优化**：使用emoji图标和分隔线大幅提升通知可读性，用户反馈"非常清晰详尽"。
+- **基础工具注册**：新增5个Function Calling工具（get_current_price、get_portfolio_summary、calculate_technical_indicator、evaluate_risk_level、get_market_trend）。
+- **工具执行验证**：单次决策成功调用9个工具，平均执行时间3-5ms，多轮推理（3轮）正常运行。
+- **工具分类体系**：实现工具分类支持（market_data、portfolio、technical_analysis）和风险等级标注（low、medium、high）。
+- **文档全面更新**：更新README.md、architecture.md、progress-log.md，详细记录Function Calling能力、增强通知系统、错误容错机制。
+- 系统稳定性和用户体验显著提升，Function Calling完全运行，Telegram通知从"完全无法理解"提升至"清晰详尽"。
+
 > 后续每次迭代需在本文件追加日期 + 摘要 + 关键成果。

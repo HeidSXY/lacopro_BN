@@ -288,7 +288,7 @@ class Orchestrator:
 🤖 **系统信息**
 • LLM: {metadata.get('llm_provider', 'unknown')}/{metadata.get('llm_model', 'unknown')}
 • 交易模式: {"实盘" if self._trading_tool and self._trading_tool.mode.value == "real" else "模拟"}
-• 时间: {observation.event.timestamp.strftime("%Y-%m-%d %H:%M:%S")}
+• 时间: {observation.event.created_at.strftime("%Y-%m-%d %H:%M:%S")}
 """
 
             # 如果有交易，添加交易详情

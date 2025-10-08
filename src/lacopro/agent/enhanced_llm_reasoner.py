@@ -45,7 +45,11 @@ class EnhancedLLMReasoner(Reasoner):
         timeout: float = 60.0,
         max_reasoning_rounds: int = 5,
         enable_function_calling: bool = True,
-        permissions: Optional[set] = None
+        permissions: Optional[set] = None,
+        # 容错配置
+        max_retries: int = 3,
+        retry_delay: float = 0.5,
+        enable_fallback: bool = True
     ) -> None:
         self.settings = settings or get_settings()
         self._client_provided = client is not None
@@ -55,20 +59,22 @@ class EnhancedLLMReasoner(Reasoner):
         self.max_tokens = max_tokens
         self.max_reasoning_rounds = max_reasoning_rounds
         self.enable_function_calling = enable_function_calling
+
+        # 容错配置
+        self.max_retries = max_retries  # 单个provider重试次数
+        self.retry_delay = retry_delay  # 重试延迟（秒）
+        self.enable_fallback = enable_fallback  # 是否启用provider切换
         
-        # 配置LLM提供商
-        if self.provider == "yunwu":
-            self.api_base = self.settings.yunwu_api_base
-            self.api_key = self.settings.yunwu_api_key
-            self.model = model or self.settings.yunwu_primary_model
-            self.endpoint = f"{self.api_base}/v1/chat/completions"
-        elif self.provider == "doubao":
-            self.api_base = self.settings.doubao_api_base
-            self.api_key = self.settings.doubao_api_key
-            self.model = model or self.settings.doubao_default_model
-            self.endpoint = f"{self.api_base}/chat/completions"
-        else:
-            raise ValueError(f"不支持的LLM提供商: {provider}")
+        # 配置主LLM提供商
+        self._configure_provider(self.provider, model)
+
+        # 配置备用provider（用于fallback）
+        self.fallback_provider = None
+        self.fallback_config = {}
+        if self.enable_fallback:
+            # 如果主provider是yunwu，备用是doubao；反之亦然
+            self.fallback_provider = "doubao" if self.provider == "yunwu" else "yunwu"
+            self.fallback_config = self._get_provider_config(self.fallback_provider)
         
         # 初始化组件
         self.conversation_manager = ConversationManager()
@@ -86,9 +92,49 @@ class EnhancedLLMReasoner(Reasoner):
             provider=self.provider,
             model=self.model,
             enable_function_calling=self.enable_function_calling,
-            max_reasoning_rounds=self.max_reasoning_rounds
+            max_reasoning_rounds=self.max_reasoning_rounds,
+            max_retries=self.max_retries,
+            fallback_provider=self.fallback_provider
         )
-    
+
+    def _configure_provider(self, provider: str, model: Optional[str] = None) -> None:
+        """配置指定的LLM提供商。"""
+        provider = provider.lower()
+
+        if provider == "yunwu":
+            self.api_base = self.settings.yunwu_api_base
+            self.api_key = self.settings.yunwu_api_key
+            self.model = model or self.settings.yunwu_primary_model
+            self.endpoint = f"{self.api_base}/v1/chat/completions"
+        elif provider == "doubao":
+            self.api_base = self.settings.doubao_api_base
+            self.api_key = self.settings.doubao_api_key
+            self.model = model or self.settings.doubao_default_model
+            self.endpoint = f"{self.api_base}/chat/completions"
+        else:
+            raise ValueError(f"不支持的LLM提供商: {provider}")
+
+    def _get_provider_config(self, provider: str) -> Dict[str, str]:
+        """获取provider配置。"""
+        provider = provider.lower()
+
+        if provider == "yunwu":
+            return {
+                "api_base": self.settings.yunwu_api_base,
+                "api_key": self.settings.yunwu_api_key,
+                "model": self.settings.yunwu_primary_model,
+                "endpoint": f"{self.settings.yunwu_api_base}/v1/chat/completions"
+            }
+        elif provider == "doubao":
+            return {
+                "api_base": self.settings.doubao_api_base,
+                "api_key": self.settings.doubao_api_key,
+                "model": self.settings.doubao_default_model,
+                "endpoint": f"{self.settings.doubao_api_base}/chat/completions"
+            }
+        else:
+            raise ValueError(f"不支持的LLM提供商: {provider}")
+
     async def plan(self, observation: Observation) -> ReasonerResult:
         """基于观测数据，使用增强LLM进行多轮推理和决策。"""
         
@@ -243,9 +289,9 @@ class EnhancedLLMReasoner(Reasoner):
         tools = None
         if self.enable_function_calling:
             tools = global_registry.get_openai_tools()
-        
-        # 调用LLM
-        response = await self._call_llm_api(messages, tools)
+
+        # 调用LLM（带重试和fallback）
+        response = await self._call_llm_with_retry_and_fallback(messages, tools)
         
         # 处理响应
         if response.get("tool_calls"):
@@ -479,12 +525,145 @@ class EnhancedLLMReasoner(Reasoner):
             "risk_metrics": observation.metrics
         }
     
-    async def _call_llm_api(
-        self, 
-        messages: List[Dict], 
+    async def _call_llm_with_retry_and_fallback(
+        self,
+        messages: List[Dict],
         tools: Optional[List[Dict]] = None
     ) -> Dict[str, Any]:
-        """调用LLM API。"""
+        """带重试和fallback的LLM调用。
+
+        容错策略：
+        1. 主provider重试max_retries次
+        2. 如果都失败且enable_fallback=True，切换到备用provider
+        3. 备用provider重试max_retries次
+        4. 所有尝试都失败才抛出异常
+        """
+        errors = []
+
+        # 尝试主provider
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                logger.debug(
+                    "llm_api.attempt",
+                    provider=self.provider,
+                    attempt=attempt,
+                    max_retries=self.max_retries
+                )
+
+                result = await self._call_llm_api(messages, tools)
+
+                if attempt > 1:
+                    logger.info(
+                        "llm_api.retry_success",
+                        provider=self.provider,
+                        attempt=attempt
+                    )
+
+                return result
+
+            except Exception as exc:
+                error_msg = str(exc)
+                errors.append(f"{self.provider}(尝试{attempt}): {error_msg}")
+
+                logger.warning(
+                    "llm_api.attempt_failed",
+                    provider=self.provider,
+                    attempt=attempt,
+                    max_retries=self.max_retries,
+                    error=error_msg
+                )
+
+                # 最后一次尝试不需要延迟
+                if attempt < self.max_retries:
+                    # 指数退避：0.5s, 1s, 2s...
+                    delay = self.retry_delay * (2 ** (attempt - 1))
+                    logger.debug("llm_api.retry_delay", delay=delay)
+                    await asyncio.sleep(delay)
+
+        # 主provider全部失败，尝试fallback
+        if self.enable_fallback and self.fallback_provider:
+            logger.warning(
+                "llm_api.switching_to_fallback",
+                from_provider=self.provider,
+                to_provider=self.fallback_provider,
+                reason=f"{self.provider}所有{self.max_retries}次尝试都失败"
+            )
+
+            # 临时切换到fallback provider
+            original_config = {
+                "api_base": self.api_base,
+                "api_key": self.api_key,
+                "model": self.model,
+                "endpoint": self.endpoint,
+                "provider": self.provider
+            }
+
+            try:
+                # 应用fallback配置
+                self.api_base = self.fallback_config["api_base"]
+                self.api_key = self.fallback_config["api_key"]
+                self.model = self.fallback_config["model"]
+                self.endpoint = self.fallback_config["endpoint"]
+
+                # 尝试fallback provider
+                for attempt in range(1, self.max_retries + 1):
+                    try:
+                        logger.debug(
+                            "llm_api.fallback_attempt",
+                            provider=self.fallback_provider,
+                            attempt=attempt,
+                            max_retries=self.max_retries
+                        )
+
+                        result = await self._call_llm_api(messages, tools)
+
+                        logger.info(
+                            "llm_api.fallback_success",
+                            provider=self.fallback_provider,
+                            attempt=attempt
+                        )
+
+                        return result
+
+                    except Exception as exc:
+                        error_msg = str(exc)
+                        errors.append(f"{self.fallback_provider}(尝试{attempt}): {error_msg}")
+
+                        logger.warning(
+                            "llm_api.fallback_attempt_failed",
+                            provider=self.fallback_provider,
+                            attempt=attempt,
+                            error=error_msg
+                        )
+
+                        if attempt < self.max_retries:
+                            delay = self.retry_delay * (2 ** (attempt - 1))
+                            await asyncio.sleep(delay)
+
+            finally:
+                # 恢复原始配置
+                self.api_base = original_config["api_base"]
+                self.api_key = original_config["api_key"]
+                self.model = original_config["model"]
+                self.endpoint = original_config["endpoint"]
+                self.provider = original_config["provider"]
+
+        # 所有尝试都失败
+        all_errors = "\n".join(errors)
+        logger.error(
+            "llm_api.all_attempts_failed",
+            total_attempts=len(errors),
+            errors=all_errors
+        )
+
+        raise Exception(f"所有LLM调用尝试都失败:\n{all_errors}")
+
+    async def _call_llm_api(
+        self,
+        messages: List[Dict],
+        tools: Optional[List[Dict]] = None
+    ) -> Dict[str, Any]:
+        """调用LLM API（底层方法，不含重试逻辑）。"""
         
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -600,7 +779,8 @@ class EnhancedLLMReasoner(Reasoner):
             tool_results_count=len(tool_results)
         )
 
-        final_response = await self._call_llm_api(new_messages, tools=None)
+        # 调用LLM处理工具结果（带重试和fallback）
+        final_response = await self._call_llm_with_retry_and_fallback(new_messages, tools=None)
         return self._parse_llm_content(final_response["content"])
     
     async def _create_plan_from_enhanced_decision(
@@ -641,7 +821,7 @@ class EnhancedLLMReasoner(Reasoner):
     
     def _create_fallback_plan(self, observation: Observation, error_msg: str) -> TradingPlan:
         """创建保守的降级决策。"""
-        
+
         return TradingPlan(
             summary=f"[增强推理降级] HOLD - {error_msg}",
             trades=[],
@@ -657,7 +837,22 @@ class EnhancedLLMReasoner(Reasoner):
                 "fallback": True,
                 "error": error_msg,
                 "llm_provider": self.provider,
-                "llm_model": self.model
+                "llm_model": self.model,
+                "reasoning_steps": 0,
+                "tool_calls": 0,
+                # 添加完整的decision字典，避免Telegram通知显示UNKNOWN
+                "decision": {
+                    "action": "HOLD",
+                    "symbol": "BTCUSDT",
+                    "quantity": 0,
+                    "reason": f"增强推理失败: {error_msg[:100]}",  # 截断错误信息
+                    "risk_level": "UNKNOWN",
+                    "confidence": 0.0,
+                    "stop_loss": None,
+                    "take_profit": None
+                },
+                "confidence": 0.0,
+                "risk_level": "UNKNOWN"
             }
         )
     
