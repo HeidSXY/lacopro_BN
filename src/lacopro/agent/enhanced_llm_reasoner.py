@@ -720,18 +720,50 @@ class EnhancedLLMReasoner(Reasoner):
                 json_str = content.split("```")[1].split("```")[0].strip()
             else:
                 json_str = content.strip()
-            
-            return json.loads(json_str)
-        except:
-            # 如果解析失败，返回基本结构
-            return {
-                "action": "HOLD",
-                "symbol": "BTCUSDT",
-                "quantity": 0.0,
-                "reason": "LLM输出解析失败",
-                "confidence": 0.1,
-                "is_final_decision": True
-            }
+
+            result = json.loads(json_str)
+
+            # 验证必需字段
+            required_fields = ["action"]
+            if all(field in result for field in required_fields):
+                return result
+            else:
+                missing = [f for f in required_fields if f not in result]
+                logger.warning(
+                    "llm_content.missing_fields",
+                    missing_fields=missing,
+                    content_preview=content[:200]
+                )
+                raise ValueError(f"缺少必需字段: {missing}")
+
+        except json.JSONDecodeError as exc:
+            logger.error(
+                "llm_content.json_decode_error",
+                error=str(exc),
+                content_length=len(content),
+                content_preview=content[:500]  # 记录前500字符用于debug
+            )
+        except Exception as exc:
+            logger.error(
+                "llm_content.parse_error",
+                error_type=type(exc).__name__,
+                error=str(exc),
+                content_preview=content[:500]
+            )
+
+        # 如果解析失败，返回基本结构
+        logger.warning(
+            "llm_content.using_fallback_decision",
+            reason="解析失败，使用默认HOLD决策"
+        )
+        return {
+            "action": "HOLD",
+            "symbol": "BTCUSDT",
+            "quantity": 0.0,
+            "reason": f"LLM输出解析失败（内容长度: {len(content)}字符）",
+            "confidence": 0.1,
+            "is_final_decision": True
+        }
     
     async def _process_tool_results(
         self,
@@ -781,7 +813,25 @@ class EnhancedLLMReasoner(Reasoner):
 
         # 调用LLM处理工具结果（带重试和fallback）
         final_response = await self._call_llm_with_retry_and_fallback(new_messages, tools=None)
-        return self._parse_llm_content(final_response["content"])
+
+        # 记录LLM返回内容用于debug
+        logger.debug(
+            "llm_response_after_tools",
+            has_content=bool(final_response.get("content")),
+            content_length=len(final_response.get("content", "")),
+            has_tool_calls=bool(final_response.get("tool_calls")),
+            response_keys=list(final_response.keys())
+        )
+
+        content = final_response.get("content", "")
+        if not content:
+            logger.error(
+                "llm_response_empty_content",
+                message="LLM处理工具结果后返回空content",
+                full_response=final_response
+            )
+
+        return self._parse_llm_content(content)
     
     async def _create_plan_from_enhanced_decision(
         self,
