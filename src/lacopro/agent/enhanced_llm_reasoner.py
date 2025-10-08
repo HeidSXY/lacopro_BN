@@ -262,30 +262,32 @@ class EnhancedLLMReasoner(Reasoner):
             return self._parse_llm_content(response["content"])
     
     async def _execute_tool_calls(
-        self, 
-        tool_calls_data: List[Dict], 
+        self,
+        tool_calls_data: List[Dict],
         conversation_id: str
     ) -> List[ToolCall]:
         """执行工具调用。"""
-        
+
         tool_calls = []
         for call_data in tool_calls_data:
+            # 保留原始的tool_call_id
             tool_call = ToolCall(
+                id=call_data["id"],  # 使用LLM返回的原始ID
                 function_name=call_data["function"]["name"],
                 arguments=json.loads(call_data["function"]["arguments"])
             )
             tool_calls.append(tool_call)
-        
+
         # 执行工具调用
         executed_calls = await self.tool_executor.execute_tool_calls(tool_calls)
-        
+
         # 记录到对话历史
         self.conversation_manager.add_assistant_message(
             content="执行工具调用",
             tool_calls=executed_calls,
             conversation_id=conversation_id
         )
-        
+
         return executed_calls
     
     def _build_initial_analysis_prompt(self, observation: Observation) -> str:
