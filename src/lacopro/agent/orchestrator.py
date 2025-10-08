@@ -42,6 +42,7 @@ class Orchestrator:
         context_builder: Optional[ContextBuilder] = None,
         reasoner: Optional[Reasoner] = None,
         trading_tool: Optional[TradingTool] = None,
+        notifier: Optional[Any] = None,
     ) -> None:
         self.queue = queue or EventQueue()
         self._running = False
@@ -51,6 +52,7 @@ class Orchestrator:
         self._context_builder = context_builder
         self._reasoner = reasoner
         self._trading_tool = trading_tool
+        self._notifier = notifier
 
     async def start(self) -> None:
         if self._running:
@@ -199,6 +201,66 @@ class Orchestrator:
                 step.result = result
                 break
 
+    async def _send_decision_notification(self, plan, observation: Observation) -> None:
+        """发送GPT决策通知到Telegram。"""
+        if not self._notifier:
+            return
+
+        try:
+            # 提取决策信息
+            metadata = plan.metadata or {}
+            decision = metadata.get("decision", {})
+            action = decision.get("action", "UNKNOWN")
+            symbol = decision.get("symbol", "N/A")
+            confidence = decision.get("confidence", 0.0)
+            risk_level = decision.get("risk_level", "UNKNOWN")
+            reason = decision.get("reason", "无详细理由")
+
+            # 账户信息
+            snapshot = observation.snapshot
+            equity = snapshot.total_equity
+            cash = snapshot.cash_balance
+
+            # 构建消息
+            has_trades = bool(plan.trades)
+            emoji = "🔄" if has_trades else "⏸️"
+            action_desc = f"{action} {symbol}" if has_trades else f"{action} (观望)"
+
+            message = f"""
+{emoji} **GPT交易决策报告**
+
+**决策**: {action_desc}
+**置信度**: {confidence:.1%}
+**风险等级**: {risk_level}
+
+**理由**:
+{reason}
+
+**账户状态**:
+• 总权益: {equity:.2f} USDT
+• 现金: {cash:.2f} USDT
+• 持仓数: {len(snapshot.positions)}
+
+**交易数量**: {len(plan.trades)}
+**LLM**: {metadata.get('llm_provider', 'unknown')}/{metadata.get('llm_model', 'unknown')}
+"""
+
+            # 如果有交易，添加交易详情
+            if has_trades:
+                message += "\n**交易详情**:\n"
+                for trade in plan.trades:
+                    message += f"• {trade.side.value} {trade.symbol} x{trade.quantity}\n"
+
+            await self._notifier.send(
+                subject=f"GPT决策: {action_desc}",
+                content=message,
+                severity="info"
+            )
+            logger.info("decision.notification_sent", action=action)
+
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("decision.notification_failed", error=str(exc))
+
     async def _run_pipeline(self, event: AgentEvent) -> None:
         if not self._context_builder or not self._reasoner:
             logger.warning("pipeline.unavailable")
@@ -211,24 +273,23 @@ class Orchestrator:
             logger.info("reasoner.note", note=note)
 
         plan = plan_result.plan
-        if not plan or not plan.trades:
-            logger.info("reasoner.no_trades")
+        if not plan:
+            logger.warning("reasoner.no_plan_generated")
             return
 
-        if plan.preconditions and not self._check_preconditions(plan, observation):
-            self._mark_step(plan, "validate_preconditions", status="blocked", result="precondition_failed")
-            return
-        if plan.preconditions:
-            self._mark_step(plan, "validate_preconditions", status="satisfied")
+        # 记录决策详情（包括HOLD）
+        has_trades = bool(plan.trades)
+        action_type = "TRADE" if has_trades else "HOLD"
 
         logger.info(
-            "reasoner.plan.summary",
+            "reasoner.decision",
+            action_type=action_type,
             summary=plan.summary,
+            trades_count=len(plan.trades),
             metadata=plan.metadata,
-            steps=len(plan.steps),
         )
-        logger.debug("reasoner.plan.details", plan=plan.to_dict())
 
+        # 始终记录到数据库（包括HOLD决策）
         if self._database:
             try:
                 await self._database.log_trading_plan(
@@ -236,8 +297,31 @@ class Orchestrator:
                     plan=plan.to_dict(),
                     source_event_id=event.event_id,
                 )
+                logger.info("plan.persisted", action_type=action_type)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("plan.persist_failed", error=str(exc))
+
+        # 发送Telegram通知
+        await self._send_decision_notification(plan, observation)
+
+        # 如果没有实际交易，流程结束
+        if not has_trades:
+            logger.info("reasoner.no_trades_to_execute")
+            return
+
+        # 以下是交易执行逻辑
+        if plan.preconditions and not self._check_preconditions(plan, observation):
+            self._mark_step(plan, "validate_preconditions", status="blocked", result="precondition_failed")
+            logger.warning("plan.preconditions_failed")
+            return
+        if plan.preconditions:
+            self._mark_step(plan, "validate_preconditions", status="satisfied")
+
+        logger.info(
+            "reasoner.plan.executing",
+            summary=plan.summary,
+            steps=len(plan.steps),
+        )
 
         if not self._trading_tool:
             logger.warning("pipeline.no_trading_tool")
@@ -319,6 +403,7 @@ async def _demo_bootstrap() -> None:
         context_builder=context_builder,
         reasoner=reasoner,
         trading_tool=trading_tool,
+        notifier=notifier,
     )
     scheduler = SchedulerService(orchestrator.queue)
     scheduler.schedule_tick(1, payload={"note": "demo tick every 1s"})

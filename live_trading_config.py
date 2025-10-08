@@ -75,6 +75,7 @@ async def start_live_trading():
         context_builder=context_builder,
         reasoner=reasoner,
         trading_tool=trading_tool,
+        notifier=notifier,
     )
     
     scheduler = SchedulerService(orchestrator.queue)
