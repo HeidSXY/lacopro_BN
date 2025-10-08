@@ -573,20 +573,34 @@ class EnhancedLLMReasoner(Reasoner):
                     "status": tool_call.status.value,
                     "result": tool_call.result,
                     "error": tool_call.error
-                })
+                }, ensure_ascii=False)
             })
 
         # 构建assistant消息（包含tool_calls信息）
-        assistant_msg = {"role": "assistant"}
-        if llm_response.get("content"):
-            assistant_msg["content"] = llm_response["content"]
+        # OpenAI格式要求：当有tool_calls时，content可以为null
+        assistant_msg = {
+            "role": "assistant",
+            "content": llm_response.get("content") or None
+        }
+
         if llm_response.get("tool_calls"):
             assistant_msg["tool_calls"] = llm_response["tool_calls"]
+            logger.debug(
+                "assistant_msg_with_tool_calls",
+                tool_calls_count=len(llm_response["tool_calls"]),
+                has_content=bool(llm_response.get("content"))
+            )
 
-        # 重新调用LLM处理工具结果
+        # 重新调用LLM处理工具结果（不带tools参数，因为已经执行完了）
         new_messages = messages + [assistant_msg, *tool_messages]
 
-        final_response = await self._call_llm_api(new_messages)
+        logger.debug(
+            "calling_llm_with_tool_results",
+            messages_count=len(new_messages),
+            tool_results_count=len(tool_results)
+        )
+
+        final_response = await self._call_llm_api(new_messages, tools=None)
         return self._parse_llm_content(final_response["content"])
     
     async def _create_plan_from_enhanced_decision(
