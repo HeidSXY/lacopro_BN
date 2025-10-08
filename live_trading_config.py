@@ -5,7 +5,10 @@ import asyncio
 from lacopro.agent.orchestrator import Orchestrator
 from lacopro.agent.context import ContextBuilder
 from lacopro.agent.llm_reasoner import LLMReasoner
+from lacopro.agent.enhanced_llm_reasoner import EnhancedLLMReasoner
 from lacopro.agent.events import EventQueue
+# 导入工具注册（会自动注册所有工具）
+import lacopro.agent.tools_registry
 from lacopro.config.logging import configure_logging
 from lacopro.config.settings import get_settings
 from lacopro.memory.store import Database
@@ -66,7 +69,13 @@ async def start_live_trading():
     )
 
     context_builder = ContextBuilder(portfolio_tool)
-    reasoner = LLMReasoner(settings=settings, provider="yunwu")
+    # 使用增强版LLM推理器（支持Function Calling和多轮推理）
+    reasoner = EnhancedLLMReasoner(
+        settings=settings,
+        provider="yunwu",
+        max_reasoning_rounds=3,  # 最多3轮推理（节约token）
+        enable_function_calling=True
+    )
 
     orchestrator = Orchestrator(
         queue=queue,
