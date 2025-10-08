@@ -803,7 +803,37 @@ class EnhancedLLMReasoner(Reasoner):
             )
 
         # 重新调用LLM处理工具结果（不带tools参数，因为已经执行完了）
-        new_messages = messages + [assistant_msg, *tool_messages]
+        # 添加明确指令：告诉LLM基于工具结果返回JSON决策
+        follow_up_instruction = {
+            "role": "user",
+            "content": """
+现在你已经获得了所有工具调用的结果。
+
+**重要**：请基于这些工具结果，立即给出你的最终投资决策。
+
+**必须以JSON格式返回**：
+```json
+{
+    "action": "BUY/SELL/HOLD",
+    "symbol": "BTCUSDT",
+    "quantity": 0.001,
+    "reason": "基于工具结果的详细决策理由",
+    "risk_level": "LOW/MEDIUM/HIGH",
+    "confidence": 0.8,
+    "stop_loss": 48000.0,
+    "take_profit": 52000.0,
+    "is_final_decision": true
+}
+```
+
+注意：
+1. 不要再调用工具
+2. 必须返回JSON格式
+3. 只返回JSON，不要其他文字
+"""
+        }
+
+        new_messages = messages + [assistant_msg, *tool_messages, follow_up_instruction]
 
         logger.debug(
             "calling_llm_with_tool_results",
@@ -812,6 +842,7 @@ class EnhancedLLMReasoner(Reasoner):
         )
 
         # 调用LLM处理工具结果（带重试和fallback）
+        # tools=None 确保不会再调用工具
         final_response = await self._call_llm_with_retry_and_fallback(new_messages, tools=None)
 
         # 记录LLM返回内容用于debug
