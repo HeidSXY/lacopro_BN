@@ -560,7 +560,7 @@ class EnhancedLLMReasoner(Reasoner):
         conversation_id: str
     ) -> Dict[str, Any]:
         """处理工具调用结果。"""
-        
+
         # 构建工具结果消息
         tool_messages = []
         for tool_call in tool_results:
@@ -568,18 +568,22 @@ class EnhancedLLMReasoner(Reasoner):
                 "role": "tool",
                 "tool_call_id": tool_call.id,
                 "content": json.dumps({
-                    "status": tool_call.status,
+                    "status": tool_call.status.value,
                     "result": tool_call.result,
                     "error": tool_call.error
                 })
             })
-        
+
+        # 构建assistant消息（包含tool_calls信息）
+        assistant_msg = {"role": "assistant"}
+        if llm_response.get("content"):
+            assistant_msg["content"] = llm_response["content"]
+        if llm_response.get("tool_calls"):
+            assistant_msg["tool_calls"] = llm_response["tool_calls"]
+
         # 重新调用LLM处理工具结果
-        new_messages = messages + [
-            {"role": "assistant", "content": llm_response["content"]},
-            *tool_messages
-        ]
-        
+        new_messages = messages + [assistant_msg, *tool_messages]
+
         final_response = await self._call_llm_api(new_messages)
         return self._parse_llm_content(final_response["content"])
     
