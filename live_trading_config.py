@@ -78,13 +78,13 @@ async def start_live_trading():
     )
     
     scheduler = SchedulerService(orchestrator.queue)
-    # 每5分钟执行一次tick检查
-    scheduler.schedule_tick(300, payload={"note": "live trading tick every 5min"})
+    # 每30分钟执行一次tick检查
+    scheduler.schedule_tick(1800, payload={"note": "live trading tick every 30min"})
     scheduler.start()
 
-    logger.info("live_trading.system_ready", 
+    logger.info("live_trading.system_ready",
                trading_mode=trading_tool.mode.value,
-               tick_interval="5min")
+               tick_interval="30min")
     
     try:
         await orchestrator.start()

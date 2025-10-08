@@ -13,6 +13,7 @@ from typing import Any, Optional
 import structlog
 
 from lacopro.agent.context import ContextBuilder, Observation
+from lacopro.agent.enhanced_llm_reasoner import EnhancedLLMReasoner
 from lacopro.agent.llm_reasoner import LLMReasoner
 from lacopro.agent.reasoner import Reasoner, ReasonerResult, RuleBasedReasoner, SimpleRuleReasoner
 from lacopro.config.logging import configure_logging
@@ -309,7 +310,7 @@ async def _demo_bootstrap() -> None:
     )
 
     context_builder = ContextBuilder(portfolio_tool)
-    reasoner = LLMReasoner(settings=settings, provider="yunwu")
+    reasoner = EnhancedLLMReasoner(settings=settings, provider="yunwu")
 
     orchestrator = Orchestrator(
         queue=queue,

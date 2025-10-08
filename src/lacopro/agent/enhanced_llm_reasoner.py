@@ -1,0 +1,669 @@
+"""增强版LLM推理器 - 支持Function Calling和多轮推理。
+
+这个模块扩展了原有的LLMReasoner，增加了：
+1. Function Calling能力
+2. 多轮对话和推理
+3. 工具链式调用
+4. 智能决策流程
+5. 错误恢复机制
+"""
+
+from __future__ import annotations
+
+import json
+import asyncio
+from typing import Any, Dict, List, Optional, Union
+from datetime import datetime, timezone
+
+import httpx
+import structlog
+
+from lacopro.agent.context import Observation
+from lacopro.agent.events import EventType
+from lacopro.agent.reasoner import PlanStep, Reasoner, ReasonerResult, TradingPlan
+from lacopro.config.settings import Settings, get_settings
+
+from .function_calling import ToolCall, ToolCallStatus, global_registry
+from .tool_executor import ToolExecutor, PermissionLevel
+from .conversation_manager import ConversationManager, ReasoningStep
+
+logger = structlog.get_logger("enhanced_llm_reasoner")
+
+
+class EnhancedLLMReasoner(Reasoner):
+    """增强版LLM推理器，支持Function Calling和多轮推理。"""
+    
+    def __init__(
+        self,
+        *,
+        settings: Optional[Settings] = None,
+        client: Optional[httpx.AsyncClient] = None,
+        provider: str = "yunwu",
+        model: Optional[str] = None,
+        temperature: float = 0.3,
+        max_tokens: int = 2000,
+        timeout: float = 60.0,
+        max_reasoning_rounds: int = 5,
+        enable_function_calling: bool = True,
+        permissions: Optional[set] = None
+    ) -> None:
+        self.settings = settings or get_settings()
+        self._client_provided = client is not None
+        self._client = client or httpx.AsyncClient(timeout=timeout)
+        self.provider = provider.lower()
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.max_reasoning_rounds = max_reasoning_rounds
+        self.enable_function_calling = enable_function_calling
+        
+        # 配置LLM提供商
+        if self.provider == "yunwu":
+            self.api_base = self.settings.yunwu_api_base
+            self.api_key = self.settings.yunwu_api_key
+            self.model = model or self.settings.yunwu_primary_model
+            self.endpoint = f"{self.api_base}/v1/chat/completions"
+        elif self.provider == "doubao":
+            self.api_base = self.settings.doubao_api_base
+            self.api_key = self.settings.doubao_api_key
+            self.model = model or self.settings.doubao_default_model
+            self.endpoint = f"{self.api_base}/chat/completions"
+        else:
+            raise ValueError(f"不支持的LLM提供商: {provider}")
+        
+        # 初始化组件
+        self.conversation_manager = ConversationManager()
+        self.tool_executor = ToolExecutor(
+            registry=global_registry,
+            permissions=permissions or {
+                PermissionLevel.MARKET_DATA,
+                PermissionLevel.PORTFOLIO,
+                PermissionLevel.RISK
+            }
+        )
+        
+        logger.info(
+            "enhanced_llm_reasoner.initialized",
+            provider=self.provider,
+            model=self.model,
+            enable_function_calling=self.enable_function_calling,
+            max_reasoning_rounds=self.max_reasoning_rounds
+        )
+    
+    async def plan(self, observation: Observation) -> ReasonerResult:
+        """基于观测数据，使用增强LLM进行多轮推理和决策。"""
+        
+        logger.info(
+            "enhanced_llm_reasoner.planning_started",
+            event_type=observation.event.event_type.value,
+            total_equity=observation.snapshot.total_equity,
+            positions_count=len(observation.snapshot.positions)
+        )
+        
+        # 开始新的对话
+        conversation_id = self.conversation_manager.start_conversation(
+            user_intent="投资决策分析",
+            initial_context={
+                "market_context": self._extract_market_context(observation),
+                "portfolio_context": self._extract_portfolio_context(observation),
+                "risk_context": self._extract_risk_context(observation)
+            }
+        )
+        
+        try:
+            # 执行多轮推理
+            final_decision = await self._multi_round_reasoning(observation, conversation_id)
+            
+            # 转换为交易计划
+            trading_plan = await self._create_plan_from_enhanced_decision(
+                observation, final_decision, conversation_id
+            )
+            
+            # 生成结果
+            reasoning_chain = self.conversation_manager.get_reasoning_chain(conversation_id=conversation_id)
+            notes = self._generate_notes(final_decision, reasoning_chain)
+            
+            logger.info(
+                "enhanced_llm_reasoner.planning_completed",
+                conversation_id=conversation_id,
+                final_action=final_decision.get("action"),
+                reasoning_steps=len(reasoning_chain),
+                tool_calls=len(self.conversation_manager.get_tool_call_history(conversation_id))
+            )
+            
+            return ReasonerResult(plan=trading_plan, notes=notes)
+            
+        except Exception as exc:
+            logger.error(
+                "enhanced_llm_reasoner.planning_failed",
+                conversation_id=conversation_id,
+                error=str(exc)
+            )
+            # 返回保守决策
+            fallback_plan = self._create_fallback_plan(observation, str(exc))
+            return ReasonerResult(
+                plan=fallback_plan,
+                notes=[f"增强推理失败，使用保守决策: {str(exc)}"]
+            )
+    
+    async def _multi_round_reasoning(
+        self, 
+        observation: Observation, 
+        conversation_id: str
+    ) -> Dict[str, Any]:
+        """执行多轮推理过程。"""
+        
+        # 第一轮：初始分析
+        self.conversation_manager.add_reasoning_step(
+            "analysis",
+            "开始市场和投资组合分析",
+            confidence=1.0,
+            conversation_id=conversation_id
+        )
+        
+        initial_prompt = self._build_initial_analysis_prompt(observation)
+        analysis_result = await self._call_llm_with_tools(initial_prompt, conversation_id)
+        
+        # 记录分析结果
+        self.conversation_manager.add_reasoning_step(
+            "analysis",
+            f"市场分析完成: {analysis_result.get('analysis_summary', '')}",
+            confidence=analysis_result.get('confidence', 0.5),
+            metadata={"analysis": analysis_result},
+            conversation_id=conversation_id
+        )
+        
+        # 多轮推理循环
+        current_context = analysis_result
+        for round_num in range(self.max_reasoning_rounds):
+            logger.debug(
+                "enhanced_llm_reasoner.reasoning_round",
+                round=round_num + 1,
+                conversation_id=conversation_id
+            )
+            
+            # 构建推理prompt
+            reasoning_prompt = self._build_reasoning_prompt(
+                observation, current_context, round_num + 1
+            )
+            
+            # 执行推理
+            reasoning_result = await self._call_llm_with_tools(reasoning_prompt, conversation_id)
+            
+            # 记录推理步骤
+            self.conversation_manager.add_reasoning_step(
+                "planning",
+                f"第{round_num + 1}轮推理: {reasoning_result.get('reasoning_summary', '')}",
+                confidence=reasoning_result.get('confidence', 0.5),
+                metadata={"reasoning": reasoning_result, "round": round_num + 1},
+                conversation_id=conversation_id
+            )
+            
+            # 检查是否达到最终决策
+            if reasoning_result.get("is_final_decision", False):
+                logger.info(
+                    "enhanced_llm_reasoner.final_decision_reached",
+                    round=round_num + 1,
+                    conversation_id=conversation_id
+                )
+                return reasoning_result
+            
+            # 更新上下文
+            current_context.update(reasoning_result)
+        
+        # 如果达到最大轮次，强制做出决策
+        logger.warning(
+            "enhanced_llm_reasoner.max_rounds_reached",
+            conversation_id=conversation_id
+        )
+        
+        final_prompt = self._build_final_decision_prompt(observation, current_context)
+        final_decision = await self._call_llm_with_tools(final_prompt, conversation_id)
+        
+        self.conversation_manager.add_reasoning_step(
+            "execution",
+            f"强制最终决策: {final_decision.get('action', 'HOLD')}",
+            confidence=final_decision.get('confidence', 0.3),
+            metadata={"final_decision": final_decision, "forced": True},
+            conversation_id=conversation_id
+        )
+        
+        return final_decision
+    
+    async def _call_llm_with_tools(
+        self, 
+        prompt: str, 
+        conversation_id: str
+    ) -> Dict[str, Any]:
+        """调用LLM，支持工具调用。"""
+        
+        # 构建消息历史
+        messages = self._build_message_history(prompt, conversation_id)
+        
+        # 准备工具定义（如果启用Function Calling）
+        tools = None
+        if self.enable_function_calling:
+            tools = global_registry.get_openai_tools()
+        
+        # 调用LLM
+        response = await self._call_llm_api(messages, tools)
+        
+        # 处理响应
+        if response.get("tool_calls"):
+            # 执行工具调用
+            tool_results = await self._execute_tool_calls(response["tool_calls"], conversation_id)
+            
+            # 将工具结果反馈给LLM
+            tool_response = await self._process_tool_results(
+                messages, response, tool_results, conversation_id
+            )
+            return tool_response
+        else:
+            # 直接返回LLM响应
+            return self._parse_llm_content(response["content"])
+    
+    async def _execute_tool_calls(
+        self, 
+        tool_calls_data: List[Dict], 
+        conversation_id: str
+    ) -> List[ToolCall]:
+        """执行工具调用。"""
+        
+        tool_calls = []
+        for call_data in tool_calls_data:
+            tool_call = ToolCall(
+                function_name=call_data["function"]["name"],
+                arguments=json.loads(call_data["function"]["arguments"])
+            )
+            tool_calls.append(tool_call)
+        
+        # 执行工具调用
+        executed_calls = await self.tool_executor.execute_tool_calls(tool_calls)
+        
+        # 记录到对话历史
+        self.conversation_manager.add_assistant_message(
+            content="执行工具调用",
+            tool_calls=executed_calls,
+            conversation_id=conversation_id
+        )
+        
+        return executed_calls
+    
+    def _build_initial_analysis_prompt(self, observation: Observation) -> str:
+        """构建初始分析prompt。"""
+        
+        return f"""
+你是一个专业的加密货币投资顾问，需要对当前市场情况进行深入分析。
+
+**当前情况**：
+{self._format_observation(observation)}
+
+**分析任务**：
+1. 分析当前市场趋势和风险
+2. 评估投资组合状况
+3. 识别潜在的投资机会
+4. 评估风险因素
+
+请以JSON格式返回你的分析结果：
+{{
+    "market_trend": "上涨/下跌/震荡",
+    "risk_level": "LOW/MEDIUM/HIGH",
+    "portfolio_health": "良好/一般/需要调整",
+    "opportunities": ["机会1", "机会2"],
+    "risks": ["风险1", "风险2"],
+    "analysis_summary": "简要分析总结",
+    "confidence": 0.8,
+    "needs_more_data": false,
+    "recommended_tools": ["tool1", "tool2"]
+}}
+
+如果需要更多数据，请设置needs_more_data为true，并在recommended_tools中列出需要的工具。
+"""
+    
+    def _build_reasoning_prompt(
+        self, 
+        observation: Observation, 
+        context: Dict[str, Any], 
+        round_num: int
+    ) -> str:
+        """构建推理prompt。"""
+        
+        return f"""
+基于之前的分析结果，继续深入推理和决策。
+
+**当前分析结果**：
+{json.dumps(context, ensure_ascii=False, indent=2)}
+
+**推理任务（第{round_num}轮）**：
+1. 基于已有信息，进一步分析投资策略
+2. 考虑风险管理和资金配置
+3. 评估是否需要更多信息
+4. 如果信息充足，给出具体的投资决策
+
+请以JSON格式返回推理结果：
+{{
+    "reasoning_summary": "本轮推理总结",
+    "strategy_refinement": "策略细化",
+    "risk_assessment": "风险评估更新",
+    "confidence": 0.8,
+    "is_final_decision": false,
+    "action": "BUY/SELL/HOLD",
+    "symbol": "BTCUSDT",
+    "quantity": 0.001,
+    "reason": "决策理由",
+    "needs_more_analysis": false
+}}
+
+如果你认为可以做出最终决策，请设置is_final_decision为true。
+"""
+    
+    def _build_final_decision_prompt(
+        self, 
+        observation: Observation, 
+        context: Dict[str, Any]
+    ) -> str:
+        """构建最终决策prompt。"""
+        
+        return f"""
+基于所有分析和推理，现在必须做出最终的投资决策。
+
+**完整分析上下文**：
+{json.dumps(context, ensure_ascii=False, indent=2)}
+
+**最终决策要求**：
+必须给出明确的投资行动，不能再推迟决策。
+
+请以JSON格式返回最终决策：
+{{
+    "action": "BUY/SELL/HOLD",
+    "symbol": "BTCUSDT",
+    "quantity": 0.001,
+    "reason": "最终决策理由",
+    "risk_level": "LOW/MEDIUM/HIGH",
+    "confidence": 0.8,
+    "stop_loss": 48000.0,
+    "take_profit": 52000.0,
+    "is_final_decision": true,
+    "decision_summary": "决策总结"
+}}
+"""
+    
+    def _format_observation(self, observation: Observation) -> str:
+        """格式化观测数据。"""
+        
+        snapshot = observation.snapshot
+        metrics = observation.metrics
+        
+        return f"""
+**账户状态**：
+- 总权益：{snapshot.total_equity:.2f} USDT
+- 现金余额：{snapshot.cash_balance:.2f} USDT
+- 未实现盈亏：{snapshot.unrealized_pnl:.2f} USDT
+- 保证金率：{metrics.get('margin_ratio', 0.0):.2%}
+
+**持仓情况**：
+{self._format_positions(snapshot.positions)}
+
+**市场行情**：
+{self._format_market(observation.market)}
+
+**触发事件**：
+{self._format_event_context(observation.event)}
+"""
+    
+    def _format_positions(self, positions) -> str:
+        """格式化持仓信息（复用原有逻辑）。"""
+        if not positions:
+            return "无持仓"
+        
+        lines = []
+        for pos in positions:
+            pnl_pct = (
+                (pos.mark_price - pos.entry_price) / pos.entry_price * 100
+                if pos.entry_price > 0 else 0.0
+            )
+            lines.append(
+                f"- {pos.symbol}: {pos.quantity:.4f}, "
+                f"入场价 {pos.entry_price:.2f}, 当前价 {pos.mark_price:.2f}, "
+                f"盈亏 {pos.unrealized_pnl:.2f} USDT ({pnl_pct:+.2f}%)"
+            )
+        return "\n".join(lines)
+    
+    def _format_market(self, market) -> str:
+        """格式化市场行情（复用原有逻辑）。"""
+        if not market or not market.tickers:
+            return "暂无行情数据"
+        
+        lines = []
+        for symbol, ticker in market.tickers.items():
+            lines.append(
+                f"- {symbol}: {ticker.last_price:.2f}, "
+                f"24h涨跌 {ticker.price_change_percent:+.2f}%, "
+                f"成交量 {ticker.volume:.2f}"
+            )
+        return "\n".join(lines)
+    
+    def _format_event_context(self, event) -> str:
+        """格式化事件上下文（复用原有逻辑）。"""
+        if event.event_type == EventType.MANUAL_COMMAND:
+            return "手动命令触发"
+        elif event.event_type == EventType.SCHEDULED_TICK:
+            return "定时巡检"
+        elif event.event_type == EventType.AUTO_SIGNAL:
+            payload = event.payload or {}
+            return f"自动信号触发 - {payload.get('reason', '未知')}"
+        else:
+            return f"{event.event_type.value}"
+    
+    def _extract_market_context(self, observation: Observation) -> Dict[str, Any]:
+        """提取市场上下文。"""
+        return {
+            "tickers": observation.market.tickers if observation.market else {},
+            "timestamp": datetime.now(timezone.utc).isoformat()
+        }
+    
+    def _extract_portfolio_context(self, observation: Observation) -> Dict[str, Any]:
+        """提取投资组合上下文。"""
+        return {
+            "total_equity": observation.snapshot.total_equity,
+            "cash_balance": observation.snapshot.cash_balance,
+            "positions_count": len(observation.snapshot.positions),
+            "unrealized_pnl": observation.snapshot.unrealized_pnl
+        }
+    
+    def _extract_risk_context(self, observation: Observation) -> Dict[str, Any]:
+        """提取风险上下文。"""
+        return {
+            "margin_ratio": observation.metrics.get("margin_ratio", 0.0),
+            "risk_metrics": observation.metrics
+        }
+    
+    async def _call_llm_api(
+        self, 
+        messages: List[Dict], 
+        tools: Optional[List[Dict]] = None
+    ) -> Dict[str, Any]:
+        """调用LLM API。"""
+        
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json"
+        }
+        
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens
+        }
+        
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        
+        response = await self._client.post(self.endpoint, headers=headers, json=payload)
+        
+        if response.status_code != 200:
+            raise Exception(f"LLM API错误: {response.status_code} - {response.text}")
+        
+        data = response.json()
+        choice = data["choices"][0]
+        message = choice["message"]
+        
+        result = {"content": message.get("content", "")}
+        if message.get("tool_calls"):
+            result["tool_calls"] = message["tool_calls"]
+        
+        return result
+    
+    def _build_message_history(self, prompt: str, conversation_id: str) -> List[Dict]:
+        """构建消息历史。"""
+        messages = [{"role": "user", "content": prompt}]
+        
+        # 添加最近的对话历史
+        recent_turns = self.conversation_manager.get_recent_turns(5, conversation_id)
+        for turn in recent_turns[:-1]:  # 排除当前轮次
+            messages.append({
+                "role": turn.role,
+                "content": turn.content
+            })
+        
+        return messages
+    
+    def _parse_llm_content(self, content: str) -> Dict[str, Any]:
+        """解析LLM返回的内容。"""
+        try:
+            # 尝试解析JSON
+            if "```json" in content:
+                json_str = content.split("```json")[1].split("```")[0].strip()
+            elif "```" in content:
+                json_str = content.split("```")[1].split("```")[0].strip()
+            else:
+                json_str = content.strip()
+            
+            return json.loads(json_str)
+        except:
+            # 如果解析失败，返回基本结构
+            return {
+                "action": "HOLD",
+                "symbol": "BTCUSDT",
+                "quantity": 0.0,
+                "reason": "LLM输出解析失败",
+                "confidence": 0.1,
+                "is_final_decision": True
+            }
+    
+    async def _process_tool_results(
+        self,
+        messages: List[Dict],
+        llm_response: Dict,
+        tool_results: List[ToolCall],
+        conversation_id: str
+    ) -> Dict[str, Any]:
+        """处理工具调用结果。"""
+        
+        # 构建工具结果消息
+        tool_messages = []
+        for tool_call in tool_results:
+            tool_messages.append({
+                "role": "tool",
+                "tool_call_id": tool_call.id,
+                "content": json.dumps({
+                    "status": tool_call.status,
+                    "result": tool_call.result,
+                    "error": tool_call.error
+                })
+            })
+        
+        # 重新调用LLM处理工具结果
+        new_messages = messages + [
+            {"role": "assistant", "content": llm_response["content"]},
+            *tool_messages
+        ]
+        
+        final_response = await self._call_llm_api(new_messages)
+        return self._parse_llm_content(final_response["content"])
+    
+    async def _create_plan_from_enhanced_decision(
+        self,
+        observation: Observation,
+        decision: Dict[str, Any],
+        conversation_id: str
+    ) -> TradingPlan:
+        """从增强决策创建交易计划。"""
+        
+        # 获取推理链和工具调用历史
+        reasoning_chain = self.conversation_manager.get_reasoning_chain(conversation_id=conversation_id)
+        tool_history = self.conversation_manager.get_tool_call_history(conversation_id=conversation_id)
+        
+        # 构建计划元数据
+        metadata = {
+            "enhanced_reasoning": True,
+            "conversation_id": conversation_id,
+            "reasoning_steps": len(reasoning_chain),
+            "tool_calls": len(tool_history),
+            "decision": decision,
+            "llm_provider": self.provider,
+            "llm_model": self.model
+        }
+        
+        # 复用原有的计划创建逻辑，但增加元数据
+        from .llm_reasoner import LLMReasoner
+        base_reasoner = LLMReasoner(
+            settings=self.settings,
+            provider=self.provider,
+            model=self.model
+        )
+        
+        plan = base_reasoner._create_plan_from_decision(observation, decision)
+        plan.metadata.update(metadata)
+        
+        return plan
+    
+    def _create_fallback_plan(self, observation: Observation, error_msg: str) -> TradingPlan:
+        """创建保守的降级决策。"""
+        
+        return TradingPlan(
+            summary=f"[增强推理降级] HOLD - {error_msg}",
+            trades=[],
+            steps=[
+                PlanStep(
+                    name="hold",
+                    action="增强推理失败，保持观望"
+                )
+            ],
+            preconditions={},
+            metadata={
+                "enhanced_reasoning": True,
+                "fallback": True,
+                "error": error_msg,
+                "llm_provider": self.provider,
+                "llm_model": self.model
+            }
+        )
+    
+    def _generate_notes(
+        self, 
+        decision: Dict[str, Any], 
+        reasoning_chain: List[ReasoningStep]
+    ) -> List[str]:
+        """生成决策说明。"""
+        
+        notes = [
+            f"[增强LLM决策] {decision.get('action')} {decision.get('symbol')}",
+            f"置信度: {decision.get('confidence', 0.0):.2%}",
+            f"推理步骤: {len(reasoning_chain)}轮",
+            f"决策理由: {decision.get('reason', '未知')}"
+        ]
+        
+        if decision.get('decision_summary'):
+            notes.append(f"决策总结: {decision['decision_summary']}")
+        
+        return notes
+    
+    async def close(self) -> None:
+        """关闭客户端。"""
+        if not self._client_provided:
+            await self._client.aclose()
+
+
+__all__ = ["EnhancedLLMReasoner"]
