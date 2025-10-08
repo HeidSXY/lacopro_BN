@@ -221,39 +221,86 @@ class Orchestrator:
             snapshot = observation.snapshot
             equity = snapshot.total_equity
             cash = snapshot.cash_balance
+            positions_count = len(snapshot.positions)
+
+            # 市场信息
+            market_info = ""
+            if observation.market and observation.market.tickers:
+                for sym, ticker in list(observation.market.tickers.items())[:3]:  # 最多3个交易对
+                    market_info += f"• {sym}: ${ticker.last_price:,.2f} ({ticker.price_change_percent:+.2f}%)\n"
+            else:
+                market_info = "• 暂无市场数据\n"
+
+            # 持仓信息
+            positions_info = ""
+            if snapshot.positions:
+                for pos in snapshot.positions[:3]:  # 最多3个持仓
+                    pnl_pct = ((pos.mark_price - pos.entry_price) / pos.entry_price * 100) if pos.entry_price > 0 else 0
+                    positions_info += f"• {pos.symbol}: {pos.position_size} @ ${pos.entry_price:.2f} ({pnl_pct:+.2f}%)\n"
+            else:
+                positions_info = "• 暂无持仓\n"
 
             # 构建消息
             has_trades = bool(plan.trades)
             emoji = "🔄" if has_trades else "⏸️"
-            action_desc = f"{action} {symbol}" if has_trades else f"{action} (观望)"
+            action_emoji = {"BUY": "🟢", "SELL": "🔴", "HOLD": "⏸️"}.get(action, "❓")
+            action_desc = f"{action} {symbol}" if has_trades else f"{action}"
+
+            # 增强推理信息
+            enhanced_info = ""
+            if metadata.get("enhanced_reasoning"):
+                reasoning_steps = metadata.get("reasoning_steps", 0)
+                tool_calls = metadata.get("tool_calls", 0)
+                enhanced_info = f"""
+━━━━━━━━━━━━━━━━━━━━
+📊 **增强AI推理详情**
+• 推理轮次: {reasoning_steps} 轮
+• 工具调用: {tool_calls} 次
+• Function Calling: ✅ 启用
+"""
 
             message = f"""
-{emoji} **GPT交易决策报告**
+{emoji} **AI交易决策报告** {action_emoji}
 
-**决策**: {action_desc}
-**置信度**: {confidence:.1%}
-**风险等级**: {risk_level}
+━━━━━━━━━━━━━━━━━━━━
+🎯 **决策结果**
+• 动作: {action_desc}
+• 置信度: {confidence:.1%}
+• 风险等级: {risk_level}
 
-**理由**:
+━━━━━━━━━━━━━━━━━━━━
+💭 **决策理由**
 {reason}
+{enhanced_info}
+━━━━━━━━━━━━━━━━━━━━
+💼 **账户状态**
+• 总权益: ${equity:,.2f} USDT
+• 可用资金: ${cash:,.2f} USDT
+• 持仓数量: {positions_count}
 
-**账户状态**:
-• 总权益: {equity:.2f} USDT
-• 现金: {cash:.2f} USDT
-• 持仓数: {len(snapshot.positions)}
-
-**交易数量**: {len(plan.trades)}
-**LLM**: {metadata.get('llm_provider', 'unknown')}/{metadata.get('llm_model', 'unknown')}
+━━━━━━━━━━━━━━━━━━━━
+📈 **市场快照**
+{market_info}
+━━━━━━━━━━━━━━━━━━━━
+📋 **当前持仓**
+{positions_info}
+━━━━━━━━━━━━━━━━━━━━
+🤖 **系统信息**
+• LLM: {metadata.get('llm_provider', 'unknown')}/{metadata.get('llm_model', 'unknown')}
+• 交易模式: {"实盘" if self._trading_tool and self._trading_tool.mode.value == "real" else "模拟"}
+• 时间: {observation.event.timestamp.strftime("%Y-%m-%d %H:%M:%S")}
 """
 
             # 如果有交易，添加交易详情
             if has_trades:
-                message += "\n**交易详情**:\n"
+                message += "\n━━━━━━━━━━━━━━━━━━━━\n"
+                message += "📝 **交易详情**\n"
                 for trade in plan.trades:
-                    message += f"• {trade.side.value} {trade.symbol} x{trade.quantity}\n"
+                    side_emoji = "🟢" if trade.side.value == "BUY" else "🔴"
+                    message += f"{side_emoji} {trade.side.value} {trade.symbol} × {trade.quantity}\n"
 
             await self._notifier.send(
-                subject=f"GPT决策: {action_desc}",
+                subject=f"AI决策: {action_emoji} {action_desc}",
                 content=message,
                 level=NotificationLevel.INFO
             )

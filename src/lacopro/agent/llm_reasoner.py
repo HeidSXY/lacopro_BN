@@ -333,11 +333,11 @@ class LLMReasoner(Reasoner):
     ) -> TradingPlan:
         """将 LLM 决策转换为 TradingPlan。"""
 
-        action = decision["action"]
-        symbol = decision["symbol"]
+        action = decision.get("action", "HOLD")
+        symbol = decision.get("symbol", "BTCUSDT")
         quantity = float(decision.get("quantity", 0.0))
-        reason = decision["reason"]
-        risk_level = decision["risk_level"]
+        reason = decision.get("reason", "无详细理由")
+        risk_level = decision.get("risk_level", "UNKNOWN")
 
         # 构造计划摘要
         summary = f"[LLM决策] {action} {symbol}"
@@ -361,7 +361,7 @@ class LLMReasoner(Reasoner):
                 price=None,
                 extra={
                     "source": "llm_decision",
-                    "confidence": decision["confidence"],
+                    "confidence": decision.get("confidence", 0.0),
                     "risk_level": risk_level,
                 },
             )
@@ -412,7 +412,7 @@ class LLMReasoner(Reasoner):
                 "llm_provider": self.provider,
                 "llm_model": self.model,
                 "decision": decision,
-                "confidence": decision["confidence"],
+                "confidence": decision.get("confidence", 0.0),
                 "risk_level": risk_level,
                 "stop_loss": decision.get("stop_loss"),
                 "take_profit": decision.get("take_profit"),
