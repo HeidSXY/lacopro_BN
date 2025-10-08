@@ -20,6 +20,7 @@ from lacopro.config.logging import configure_logging
 from lacopro.config.settings import get_settings
 from lacopro.memory.store import Database
 from lacopro.notifications import TelegramNotifier
+from lacopro.notifications.base import NotificationLevel
 from lacopro.risk import MarginSafetyRule, PositionLossRule, RiskEngine
 from lacopro.services.risk_service import RiskService
 from lacopro.services.scheduler import SchedulerService
@@ -254,7 +255,7 @@ class Orchestrator:
             await self._notifier.send(
                 subject=f"GPT决策: {action_desc}",
                 content=message,
-                severity="info"
+                level=NotificationLevel.INFO
             )
             logger.info("decision.notification_sent", action=action)
 
