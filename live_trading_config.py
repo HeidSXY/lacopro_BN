@@ -13,10 +13,12 @@ from lacopro.config.logging import configure_logging
 from lacopro.config.settings import get_settings
 from lacopro.memory.store import Database
 from lacopro.notifications import TelegramNotifier
+from lacopro.notifications.telegram_commands import TelegramCommandHandler
 from lacopro.risk import MarginSafetyRule, PositionLossRule, RiskEngine
 from lacopro.services.risk_service import RiskService
 from lacopro.services.scheduler import SchedulerService
 from lacopro.tools.portfolio_tool import PortfolioTool
+from lacopro.tools.market_data_tool import MarketDataTool
 from lacopro.tools.trading_tool import TradingTool, TradingMode
 import structlog
 
@@ -37,7 +39,21 @@ async def start_live_trading():
         settings=settings,
         database=database,
     )
-    
+
+    market_data_tool = MarketDataTool(
+        settings=settings,
+    )
+
+    # ⚠️ 关键：将工具实例注册到tools_registry，供LLM Function Calling使用
+    from lacopro.agent.tools_registry import set_tool_instances
+    set_tool_instances(
+        portfolio_tool=portfolio_tool,
+        market_data_tool=market_data_tool
+    )
+    logger.info("tools_registry.instances_set",
+                has_portfolio=True,
+                has_market_data=True)
+
     # 关键：设置为REAL交易模式
     trading_tool = TradingTool(
         settings=settings,
@@ -73,7 +89,7 @@ async def start_live_trading():
     reasoner = EnhancedLLMReasoner(
         settings=settings,
         provider="yunwu",
-        max_reasoning_rounds=3,  # 最多3轮推理（节约token）
+        max_reasoning_rounds=10,  # 最多10轮推理（给AI最大的自主决策空间）
         enable_function_calling=True
     )
 
@@ -92,15 +108,38 @@ async def start_live_trading():
     scheduler.schedule_tick(1800, payload={"note": "live trading tick every 30min"})
     scheduler.start()
 
+    # 启动Telegram命令处理器（与主服务共享EventQueue）
+    telegram_handler = TelegramCommandHandler(
+        token=settings.telegram_bot_token,
+        chat_id=settings.telegram_chat_id,
+        event_queue=queue,  # 共享EventQueue，这样/trigger可以触发交易
+        portfolio_tool=portfolio_tool,
+        scheduler_service=scheduler,
+        market_data_tool=market_data_tool,  # 用于/opportunities命令
+        database=database  # 用于/history命令
+    )
+
+    # 在后台启动Telegram命令处理器
+    telegram_task = asyncio.create_task(telegram_handler.start())
+
     logger.info("live_trading.system_ready",
                trading_mode=trading_tool.mode.value,
-               tick_interval="30min")
-    
+               tick_interval="30min",
+               telegram_commands_enabled=True)
+
     try:
         await orchestrator.start()
     except KeyboardInterrupt:
         logger.info("live_trading.shutdown_requested")
     finally:
+        # 停止Telegram命令处理器
+        await telegram_handler.stop()
+        telegram_task.cancel()
+        try:
+            await telegram_task
+        except asyncio.CancelledError:
+            pass
+
         await scheduler.shutdown()
         logger.info("live_trading.stopped")
 

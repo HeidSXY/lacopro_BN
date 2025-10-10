@@ -8,11 +8,58 @@
 """
 
 from typing import Dict, Any, List, Optional
+import asyncio
 import structlog
 
 from .function_calling import auto_register_tool, global_registry
 
 logger = structlog.get_logger("tools_registry")
+
+# 全局工具实例（由Orchestrator在初始化时设置）
+_portfolio_tool = None
+_market_data_tool = None
+
+
+def set_tool_instances(portfolio_tool=None, market_data_tool=None):
+    """设置工具实例（由Orchestrator调用）。"""
+    global _portfolio_tool, _market_data_tool
+    _portfolio_tool = portfolio_tool
+    _market_data_tool = market_data_tool
+    logger.info("tools_instances.set",
+                has_portfolio=portfolio_tool is not None,
+                has_market_data=market_data_tool is not None)
+
+
+def _run_async(coro):
+    """在同步上下文中运行异步代码。
+
+    注意：这个函数会在同步工具中被调用，但工具本身运行在异步执行器中。
+    我们需要在当前线程中同步等待协程完成，而不是创建新的事件循环。
+    """
+    try:
+        # 尝试获取当前事件循环
+        loop = asyncio.get_running_loop()
+        # 如果有运行中的循环，使用 nest_asyncio 允许嵌套
+        import nest_asyncio
+        nest_asyncio.apply()
+        return loop.run_until_complete(coro)
+    except RuntimeError:
+        # 没有运行中的事件循环，尝试获取当前线程的循环
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_closed():
+                # 循环已关闭，创建新循环
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+            return loop.run_until_complete(coro)
+        except Exception:
+            # 最后的备选方案：创建临时循环
+            loop = asyncio.new_event_loop()
+            try:
+                return loop.run_until_complete(coro)
+            finally:
+                # 不要关闭循环，避免影响其他操作
+                pass
 
 
 @auto_register_tool(
@@ -31,12 +78,24 @@ def get_current_price(symbol: str) -> Dict[str, Any]:
         包含价格信息的字典
     """
     logger.info("tool.get_current_price", symbol=symbol)
-    # 这里简化实现，实际应该调用市场数据服务
-    return {
-        "symbol": symbol,
-        "price": "需要实际API调用",
-        "note": "工具调用成功，但需要集成实际市场数据"
-    }
+
+    # 如果market_data_tool未设置，抛出异常
+    if not _market_data_tool:
+        raise RuntimeError("MarketDataTool未初始化，无法获取实时价格数据")
+
+    try:
+        ticker = _run_async(_market_data_tool.fetch_ticker(symbol))
+        return {
+            "symbol": symbol,
+            "price": float(ticker.last_price),
+            "price_change_percent": float(ticker.price_change_percent),
+            "high_price": float(ticker.high_price),
+            "low_price": float(ticker.low_price),
+            "volume": float(ticker.volume)
+        }
+    except Exception as e:
+        logger.error("tool.get_current_price.error", symbol=symbol, error=str(e))
+        raise RuntimeError(f"获取{symbol}价格失败: {str(e)}") from e
 
 
 @auto_register_tool(
@@ -52,12 +111,48 @@ def get_portfolio_summary() -> Dict[str, Any]:
         包含投资组合信息的字典
     """
     logger.info("tool.get_portfolio_summary")
-    return {
-        "total_equity": "需要实际API调用",
-        "cash_balance": "需要实际API调用",
-        "positions_count": 0,
-        "note": "工具调用成功，但需要集成实际投资组合数据"
-    }
+
+    # 如果portfolio_tool未设置，抛出异常
+    if not _portfolio_tool:
+        raise RuntimeError("PortfolioTool未初始化，无法获取投资组合数据")
+
+    try:
+        snapshot = _run_async(_portfolio_tool.fetch_snapshot())
+
+        # 提取余额信息
+        balances_dict = {}
+        for balance in snapshot.balances:
+            if balance.free > 0 or balance.locked > 0:
+                balances_dict[balance.asset] = {
+                    "free": balance.free,
+                    "locked": balance.locked,
+                    "total": balance.total
+                }
+
+        # 提取持仓信息
+        positions_list = []
+        for position in snapshot.positions:
+            positions_list.append({
+                "symbol": position.symbol,
+                "quantity": position.quantity,
+                "entry_price": position.entry_price,
+                "mark_price": position.mark_price,
+                "unrealized_pnl": position.unrealized_pnl
+            })
+
+        return {
+            "total_equity": snapshot.total_equity,
+            "cash_balance": snapshot.cash_balance,
+            "margin_balance": snapshot.margin_balance,
+            "unrealized_pnl": snapshot.unrealized_pnl,
+            "spot_equity": snapshot.spot_equity,
+            "balances": balances_dict,
+            "positions": positions_list,
+            "positions_count": len(positions_list)
+        }
+    except Exception as e:
+        logger.error("tool.get_portfolio_summary.error", error=str(e))
+        raise RuntimeError(f"获取投资组合数据失败: {str(e)}") from e
 
 
 @auto_register_tool(
@@ -87,13 +182,44 @@ def calculate_technical_indicator(
         indicator=indicator,
         period=period
     )
-    return {
-        "symbol": symbol,
-        "indicator": indicator,
-        "period": period,
-        "value": "需要实际API调用",
-        "note": "工具调用成功，但需要集成实际技术指标计算"
-    }
+
+    # 如果market_data_tool未设置，抛出异常
+    if not _market_data_tool:
+        raise RuntimeError("MarketDataTool未初始化，无法计算技术指标")
+
+    try:
+        # 根据不同指标调用不同方法
+        indicator_lower = indicator.lower()
+
+        if indicator_lower == "ma":
+            result = _run_async(_market_data_tool.get_ma(symbol, period))
+            return {
+                "symbol": symbol,
+                "indicator": "MA",
+                "period": period,
+                "value": result,
+                "interpretation": "移动平均线，用于判断趋势方向"
+            }
+        elif indicator_lower == "rsi":
+            result = _run_async(_market_data_tool.get_rsi(symbol, period))
+            interpretation = "超买" if result > 70 else "超卖" if result < 30 else "中性"
+            return {
+                "symbol": symbol,
+                "indicator": "RSI",
+                "period": period,
+                "value": result,
+                "interpretation": interpretation,
+                "signal": "SELL" if result > 70 else "BUY" if result < 30 else "HOLD"
+            }
+        elif indicator_lower == "macd":
+            raise NotImplementedError("MACD指标尚未实现，需要Market Data Service支持")
+        else:
+            raise ValueError(f"不支持的指标类型: {indicator}，支持的指标: ma, rsi")
+
+    except Exception as e:
+        logger.error("tool.calculate_technical_indicator.error",
+                    symbol=symbol, indicator=indicator, error=str(e))
+        raise RuntimeError(f"计算{indicator}指标失败: {str(e)}") from e
 
 
 @auto_register_tool(
@@ -112,11 +238,60 @@ def evaluate_risk_level(position_size: Optional[float] = None) -> Dict[str, Any]
         包含风险评估的字典
     """
     logger.info("tool.evaluate_risk_level", position_size=position_size)
-    return {
-        "risk_level": "LOW",
-        "factors": ["市场波动性", "仓位大小", "账户余额"],
-        "note": "工具调用成功，但需要集成实际风险评估逻辑"
-    }
+
+    # 如果portfolio_tool未设置，抛出异常
+    if not _portfolio_tool:
+        raise RuntimeError("PortfolioTool未初始化，无法评估风险级别")
+
+    try:
+        snapshot = _run_async(_portfolio_tool.fetch_snapshot())
+
+        # 计算风险因子
+        leverage_risk = "LOW"
+        position_risk = "LOW"
+        cash_ratio = snapshot.cash_balance / snapshot.total_equity if snapshot.total_equity > 0 else 1.0
+
+        # 如果有持仓，评估仓位风险
+        if snapshot.positions:
+            total_position_value = sum(abs(p.quantity * p.mark_price) for p in snapshot.positions)
+            position_ratio = total_position_value / snapshot.total_equity if snapshot.total_equity > 0 else 0
+
+            if position_ratio > 0.8:
+                position_risk = "HIGH"
+            elif position_ratio > 0.5:
+                position_risk = "MEDIUM"
+
+        # 如果指定了position_size，评估新仓位风险
+        if position_size and snapshot.total_equity > 0:
+            new_position_ratio = position_size / snapshot.total_equity
+            if new_position_ratio > 0.3:
+                leverage_risk = "HIGH"
+            elif new_position_ratio > 0.1:
+                leverage_risk = "MEDIUM"
+
+        # 综合风险评估
+        risk_factors = []
+        if position_risk != "LOW":
+            risk_factors.append(f"现有仓位风险: {position_risk}")
+        if leverage_risk != "LOW":
+            risk_factors.append(f"新仓位风险: {leverage_risk}")
+        if cash_ratio < 0.1:
+            risk_factors.append("现金余额不足")
+
+        overall_risk = "HIGH" if "HIGH" in [position_risk, leverage_risk] else \
+                      "MEDIUM" if "MEDIUM" in [position_risk, leverage_risk] else "LOW"
+
+        return {
+            "risk_level": overall_risk,
+            "position_risk": position_risk,
+            "leverage_risk": leverage_risk,
+            "cash_ratio": round(cash_ratio, 3),
+            "factors": risk_factors if risk_factors else ["无明显风险"],
+            "recommendation": "建议降低仓位" if overall_risk == "HIGH" else "可适度建仓" if overall_risk == "LOW" else "谨慎操作"
+        }
+    except Exception as e:
+        logger.error("tool.evaluate_risk_level.error", position_size=position_size, error=str(e))
+        raise RuntimeError(f"风险评估失败: {str(e)}") from e
 
 
 @auto_register_tool(
@@ -136,13 +311,167 @@ def get_market_trend(symbol: str, timeframe: str = "1h") -> Dict[str, Any]:
         包含趋势分析的字典
     """
     logger.info("tool.get_market_trend", symbol=symbol, timeframe=timeframe)
-    return {
-        "symbol": symbol,
-        "timeframe": timeframe,
-        "trend": "NEUTRAL",
-        "strength": 0.5,
-        "note": "工具调用成功，但需要集成实际趋势分析"
-    }
+
+    # 如果market_data_tool未设置，抛出异常
+    if not _market_data_tool:
+        raise RuntimeError("MarketDataTool未初始化，无法分析市场趋势")
+
+    try:
+        # 使用MA20和MA50判断趋势
+        ma20 = _run_async(_market_data_tool.get_ma(symbol, 20))
+        ma50 = _run_async(_market_data_tool.get_ma(symbol, 50))
+        ticker = _run_async(_market_data_tool.fetch_ticker(symbol))
+
+        price = float(ticker.last_price)
+
+        # 趋势判断
+        if ma20 > ma50:
+            if price > ma20:
+                trend = "STRONG_UPTREND"
+                strength = 0.8
+                interpretation = "强上升趋势，价格位于MA20上方"
+            else:
+                trend = "UPTREND"
+                strength = 0.6
+                interpretation = "上升趋势，价格回调至MA20下方"
+        elif ma20 < ma50:
+            if price < ma20:
+                trend = "STRONG_DOWNTREND"
+                strength = 0.8
+                interpretation = "强下跌趋势，价格位于MA20下方"
+            else:
+                trend = "DOWNTREND"
+                strength = 0.6
+                interpretation = "下跌趋势，价格反弹至MA20上方"
+        else:
+            trend = "NEUTRAL"
+            strength = 0.5
+            interpretation = "震荡趋势，MA20与MA50接近"
+
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "trend": trend,
+            "strength": strength,
+            "interpretation": interpretation,
+            "ma20": ma20,
+            "ma50": ma50,
+            "current_price": price
+        }
+    except Exception as e:
+        logger.error("tool.get_market_trend.error", symbol=symbol, timeframe=timeframe, error=str(e))
+        raise RuntimeError(f"市场趋势分析失败: {str(e)}") from e
+
+
+@auto_register_tool(
+    name="calculate_position_size",
+    description="智能计算建议仓位大小，基于风险等级、置信度和当前持仓数量",
+    category="portfolio",
+    risk_level="low"
+)
+def calculate_position_size(
+    symbol: str,
+    total_equity: float,
+    current_price: float,
+    risk_level: str,
+    confidence: float,
+    current_positions_count: int = 0
+) -> Dict[str, Any]:
+    """智能计算建议仓位大小。
+
+    Args:
+        symbol: 交易对符号
+        total_equity: 总权益（USDT）
+        current_price: 当前价格
+        risk_level: 风险等级 (HIGH/MEDIUM/LOW)
+        confidence: 置信度 (0-1)
+        current_positions_count: 当前持仓数量
+
+    Returns:
+        包含仓位建议的字典
+    """
+    logger.info("tool.calculate_position_size",
+                symbol=symbol,
+                total_equity=total_equity,
+                risk_level=risk_level,
+                confidence=confidence)
+
+    if not _portfolio_tool:
+        raise RuntimeError("PortfolioTool未初始化，无法计算仓位大小")
+
+    try:
+        result = _portfolio_tool.calculate_position_size(
+            symbol=symbol,
+            total_equity=total_equity,
+            current_price=current_price,
+            risk_level=risk_level,
+            confidence=confidence,
+            current_positions_count=current_positions_count
+        )
+        return result
+    except Exception as e:
+        logger.error("tool.calculate_position_size.error", symbol=symbol, error=str(e))
+        raise RuntimeError(f"计算仓位大小失败: {str(e)}") from e
+
+
+@auto_register_tool(
+    name="discover_opportunity_coins",
+    description="发现高波动率、高成交量的机会币种，排除BTC/ETH（除非波动>3%）",
+    category="market_data",
+    risk_level="low"
+)
+def discover_opportunity_coins(
+    min_volatility_percent: float = 5.0,
+    min_volume_usdt: float = 5_000_000.0,
+    top_n: int = 10
+) -> Dict[str, Any]:
+    """发现机会币种。
+
+    Args:
+        min_volatility_percent: 最小波动率百分比（默认5%）
+        min_volume_usdt: 最小成交量USDT（默认500万）
+        top_n: 返回前N个币种（默认10）
+
+    Returns:
+        包含机会币种列表的字典
+    """
+    logger.info("tool.discover_opportunity_coins",
+                min_volatility=min_volatility_percent,
+                min_volume=min_volume_usdt,
+                top_n=top_n)
+
+    if not _market_data_tool:
+        raise RuntimeError("MarketDataTool未初始化，无法发现机会币种")
+
+    try:
+        opportunities = _run_async(_market_data_tool.discover_opportunity_coins(
+            min_volatility_percent=min_volatility_percent,
+            min_volume_usdt=min_volume_usdt,
+            top_n=top_n
+        ))
+
+        coins = []
+        for ticker in opportunities:
+            coins.append({
+                "symbol": ticker.symbol,
+                "price": float(ticker.last_price),
+                "price_change_percent": float(ticker.price_change_percent),
+                "volume_usdt": float(ticker.volume),
+                "high_price": float(ticker.high_price),
+                "low_price": float(ticker.low_price)
+            })
+
+        return {
+            "opportunities": coins,
+            "count": len(coins),
+            "criteria": {
+                "min_volatility_percent": min_volatility_percent,
+                "min_volume_usdt": min_volume_usdt
+            }
+        }
+    except Exception as e:
+        logger.error("tool.discover_opportunity_coins.error", error=str(e))
+        raise RuntimeError(f"发现机会币种失败: {str(e)}") from e
 
 
 def register_all_tools():
@@ -167,9 +496,12 @@ register_all_tools()
 
 __all__ = [
     "register_all_tools",
+    "set_tool_instances",
     "get_current_price",
     "get_portfolio_summary",
     "calculate_technical_indicator",
     "evaluate_risk_level",
-    "get_market_trend"
+    "get_market_trend",
+    "calculate_position_size",
+    "discover_opportunity_coins"
 ]

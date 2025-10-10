@@ -26,6 +26,7 @@ from lacopro.config.settings import Settings, get_settings
 from .function_calling import ToolCall, ToolCallStatus, global_registry
 from .tool_executor import ToolExecutor, PermissionLevel
 from .conversation_manager import ConversationManager, ReasoningStep
+from lacopro.config.model_manager import get_model_manager
 
 logger = structlog.get_logger("enhanced_llm_reasoner")
 
@@ -58,6 +59,9 @@ class EnhancedLLMReasoner(Reasoner):
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.max_reasoning_rounds = max_reasoning_rounds
+
+        # 模型管理器（支持动态切换）
+        self.model_manager = get_model_manager()
         self.enable_function_calling = enable_function_calling
 
         # 容错配置
@@ -115,7 +119,7 @@ class EnhancedLLMReasoner(Reasoner):
             raise ValueError(f"不支持的LLM提供商: {provider}")
 
     def _get_provider_config(self, provider: str) -> Dict[str, str]:
-        """获取provider配置。"""
+        """获取provider配置（支持动态模型切换）。"""
         provider = provider.lower()
 
         if provider == "yunwu":
@@ -126,10 +130,20 @@ class EnhancedLLMReasoner(Reasoner):
                 "endpoint": f"{self.settings.yunwu_api_base}/v1/chat/completions"
             }
         elif provider == "doubao":
+            # 使用ModelManager获取当前动态模型
+            current_model_config = self.model_manager.get_current_model()
+            model_name = current_model_config["name"]
+
+            logger.info(
+                "llm_reasoner.using_dynamic_model",
+                model_key=current_model_config["key"],
+                model_name=model_name
+            )
+
             return {
                 "api_base": self.settings.doubao_api_base,
                 "api_key": self.settings.doubao_api_key,
-                "model": self.settings.doubao_default_model,
+                "model": model_name,
                 "endpoint": f"{self.settings.doubao_api_base}/chat/completions"
             }
         else:
@@ -338,7 +352,7 @@ class EnhancedLLMReasoner(Reasoner):
     
     def _build_initial_analysis_prompt(self, observation: Observation) -> str:
         """构建初始分析prompt。"""
-        
+
         return f"""
 你是一个专业的加密货币投资顾问，需要对当前市场情况进行深入分析。
 
@@ -346,35 +360,45 @@ class EnhancedLLMReasoner(Reasoner):
 {self._format_observation(observation)}
 
 **分析任务**：
-1. 分析当前市场趋势和风险
-2. 评估投资组合状况
-3. 识别潜在的投资机会
-4. 评估风险因素
+1. **机会币种发现**（优先级最高）：
+   - 使用 discover_opportunity_coins() 工具发现高波动（>5%）、高成交量（>500万USDT）的机会币种
+   - 重点关注日内波动率5-15%的USDT交易对
+   - BTC和ETH仅在出现显著异常波动（>3%）时才考虑，否则优先选择其他机会币种
+
+2. 分析当前市场趋势和风险
+3. 评估投资组合状况
+4. 识别潜在的投资机会（除BTC/ETH外的高波动币种）
+5. 评估风险因素
+
+**重要提示**：
+- 不要局限于BTC和ETH，它们波动较小，收益空间有限
+- 优先关注中小市值但成交量充足的USDT交易对
+- 建议首先调用 discover_opportunity_coins() 获取机会币种列表
 
 请以JSON格式返回你的分析结果：
 {{
     "market_trend": "上涨/下跌/震荡",
     "risk_level": "LOW/MEDIUM/HIGH",
     "portfolio_health": "良好/一般/需要调整",
-    "opportunities": ["机会1", "机会2"],
+    "opportunities": ["机会币种1（优先）", "机会币种2", "BTC/ETH（如果波动>3%）"],
     "risks": ["风险1", "风险2"],
-    "analysis_summary": "简要分析总结",
+    "analysis_summary": "简要分析总结（强调机会币种优势）",
     "confidence": 0.8,
     "needs_more_data": false,
-    "recommended_tools": ["tool1", "tool2"]
+    "recommended_tools": ["discover_opportunity_coins", "其他工具"]
 }}
 
 如果需要更多数据，请设置needs_more_data为true，并在recommended_tools中列出需要的工具。
 """
     
     def _build_reasoning_prompt(
-        self, 
-        observation: Observation, 
-        context: Dict[str, Any], 
+        self,
+        observation: Observation,
+        context: Dict[str, Any],
         round_num: int
     ) -> str:
         """构建推理prompt。"""
-        
+
         return f"""
 基于之前的分析结果，继续深入推理和决策。
 
@@ -383,21 +407,43 @@ class EnhancedLLMReasoner(Reasoner):
 
 **推理任务（第{round_num}轮）**：
 1. 基于已有信息，进一步分析投资策略
-2. 考虑风险管理和资金配置
+2. **仓位管理和资金配置**：
+   - **工具随时可用**：所有工具（包括 calculate_position_size）在任何轮次都可以调用
+   - 如果你决定BUY，请在**本轮**直接调用 calculate_position_size() 工具获取建议仓位
+   - 输入参数：symbol, total_equity, current_price, risk_level, confidence, current_positions_count
+   - 严格遵守工具返回的 suggested_quantity 和 position_ratio
+   - **持仓限制**：最多同时持有3个币种，如果达到上限应选择HOLD
+   - **单笔限制**：单个币种仓位不超过总权益的15%
+
 3. 评估是否需要更多信息
 4. 如果信息充足，给出具体的投资决策
+
+**风险管理规则**：
+- LOW风险：10-15%仓位，置信度>0.8时使用上限
+- MEDIUM风险：5-10%仓位，置信度>0.8时使用上限
+- HIGH风险：3-5%仓位，置信度>0.8时使用上限
+- 持仓数量越多，新仓位比例越小（风险分散）
+
+**自主决策空间**：
+- 你有完全的自主权决定是否交易（BUY/SELL/HOLD都是有效选择）
+- 你有完全的自主权决定调用哪些工具、何时调用、调用几次
+- 如果市场没有机会或风险过高，选择HOLD是正确的策略
+- 如果你想BUY，就在本轮调用 calculate_position_size() 获取建议仓位后再决策
 
 请以JSON格式返回推理结果：
 {{
     "reasoning_summary": "本轮推理总结",
     "strategy_refinement": "策略细化",
     "risk_assessment": "风险评估更新",
+    "position_size_calculated": true,
+    "suggested_quantity": 0.001,
+    "position_ratio": 0.10,
     "confidence": 0.8,
     "is_final_decision": false,
     "action": "BUY/SELL/HOLD",
-    "symbol": "BTCUSDT",
+    "symbol": "XXXUSDT",
     "quantity": 0.001,
-    "reason": "决策理由",
+    "reason": "决策理由（如选择BUY需说明仓位计算依据，如选择HOLD需说明原因）",
     "needs_more_analysis": false
 }}
 
@@ -405,12 +451,12 @@ class EnhancedLLMReasoner(Reasoner):
 """
     
     def _build_final_decision_prompt(
-        self, 
-        observation: Observation, 
+        self,
+        observation: Observation,
         context: Dict[str, Any]
     ) -> str:
         """构建最终决策prompt。"""
-        
+
         return f"""
 基于所有分析和推理，现在必须做出最终的投资决策。
 
@@ -420,19 +466,45 @@ class EnhancedLLMReasoner(Reasoner):
 **最终决策要求**：
 必须给出明确的投资行动，不能再推迟决策。
 
+**决策参考清单**（BUY操作建议满足）：
+1. ✓ 如想BUY，建议先调用 calculate_position_size() 计算建议仓位（工具随时可用）
+2. ✓ 当前持仓数量 < 3个币种
+3. ✓ 建议仓位比例 ≤ 15%总权益
+4. ✓ 优先选择高波动机会币种，而非BTC/ETH（除非BTC/ETH波动>3%）
+5. ✓ 置信度 ≥ 0.6（低于0.6建议HOLD）
+
+**币种选择优先级**：
+1. 高优先级：日波动>5%的机会币种（discover_opportunity_coins发现）
+2. 中优先级：日波动3-5%的主流币种
+3. 低优先级：BTC/ETH（仅在波动>3%时考虑）
+
+**自主决策空间**：
+- 你有完全自主权：BUY/SELL/HOLD都是有效选择
+- 如果市场没有机会，HOLD是正确的策略
+- 如果风险过高或持仓已满（3个），HOLD是明智的选择
+- 所有工具在任何时候都可以调用，没有先决条件
+
 请以JSON格式返回最终决策：
 {{
     "action": "BUY/SELL/HOLD",
-    "symbol": "BTCUSDT",
+    "symbol": "XXXUSDT",
     "quantity": 0.001,
-    "reason": "最终决策理由",
+    "reason": "最终决策理由（BUY需说明币种选择和仓位依据，HOLD需说明为何不交易）",
     "risk_level": "LOW/MEDIUM/HIGH",
     "confidence": 0.8,
     "stop_loss": 48000.0,
     "take_profit": 52000.0,
     "is_final_decision": true,
-    "decision_summary": "决策总结"
+    "decision_summary": "决策总结",
+    "position_size_verified": true,
+    "position_count_checked": true,
+    "coin_selection_justified": true
 }}
+
+**决策建议**（非强制）：
+- 如果选择BTC/ETH，建议在reason中说明为什么不选机会币种
+- 如果持仓已达3个，建议action=HOLD
+- 如果想BUY，建议调用calculate_position_size()获取科学仓位建议
 """
     
     def _format_observation(self, observation: Observation) -> str:
@@ -689,11 +761,24 @@ class EnhancedLLMReasoner(Reasoner):
         data = response.json()
         choice = data["choices"][0]
         message = choice["message"]
-        
-        result = {"content": message.get("content", "")}
-        if message.get("tool_calls"):
-            result["tool_calls"] = message["tool_calls"]
-        
+
+        content = message.get("content", "")
+        tool_calls = message.get("tool_calls")
+
+        # 检测空响应（既没有content也没有tool_calls视为错误）
+        if not content and not tool_calls:
+            logger.warning(
+                "llm_api.empty_response",
+                provider=self.provider,
+                model=self.model,
+                message="LLM返回空content且无tool_calls"
+            )
+            raise Exception("LLM返回空响应（无content且无tool_calls）")
+
+        result = {"content": content}
+        if tool_calls:
+            result["tool_calls"] = tool_calls
+
         return result
     
     def _build_message_history(self, prompt: str, conversation_id: str) -> List[Dict]:
@@ -875,7 +960,44 @@ class EnhancedLLMReasoner(Reasoner):
         # 获取推理链和工具调用历史
         reasoning_chain = self.conversation_manager.get_reasoning_chain(conversation_id=conversation_id)
         tool_history = self.conversation_manager.get_tool_call_history(conversation_id=conversation_id)
-        
+
+        # 从工具调用历史中提取关键信息
+        opportunity_coins = []
+        position_calculation = None
+
+        for tool_call in tool_history:
+            # 提取机会币种发现结果
+            if tool_call.function_name == "discover_opportunity_coins":
+                try:
+                    result = json.loads(tool_call.result) if isinstance(tool_call.result, str) else tool_call.result
+                    if isinstance(result, list):
+                        # 只保存前5个机会币种的关键信息
+                        opportunity_coins = [
+                            {
+                                "symbol": item.get("symbol"),
+                                "volatility": item.get("price_change_percent")
+                            }
+                            for item in result[:5]
+                            if isinstance(item, dict)
+                        ]
+                except (json.JSONDecodeError, AttributeError):
+                    pass
+
+            # 提取仓位计算结果
+            if tool_call.function_name == "calculate_position_size":
+                try:
+                    result = json.loads(tool_call.result) if isinstance(tool_call.result, str) else tool_call.result
+                    if isinstance(result, dict):
+                        position_calculation = {
+                            "suggested_usdt": result.get("suggested_usdt", 0.0),
+                            "suggested_quantity": result.get("suggested_quantity", 0.0),
+                            "position_ratio": result.get("position_ratio", 0.0),
+                            "max_positions_reached": result.get("max_positions_reached", False),
+                            "reason": result.get("reason", "")
+                        }
+                except (json.JSONDecodeError, AttributeError):
+                    pass
+
         # 构建计划元数据
         metadata = {
             "enhanced_reasoning": True,
@@ -886,6 +1008,12 @@ class EnhancedLLMReasoner(Reasoner):
             "llm_provider": self.provider,
             "llm_model": self.model
         }
+
+        # 添加新功能信息到metadata
+        if opportunity_coins:
+            metadata["opportunity_coins"] = opportunity_coins
+        if position_calculation:
+            metadata["position_calculation"] = position_calculation
         
         # 复用原有的计划创建逻辑，但增加元数据
         from .llm_reasoner import LLMReasoner

@@ -277,6 +277,80 @@ class MarketDataTool(AsyncTool):
         self._kline_cache.clear()
         logger.info("market_data.cache_cleared")
 
+    async def discover_opportunity_coins(
+        self,
+        min_volatility_percent: float = 5.0,
+        min_volume_usdt: float = 5_000_000.0,
+        top_n: int = 10,
+    ) -> List[Ticker]:
+        """发现高波动、高成交量的机会币种。
+
+        Args:
+            min_volatility_percent: 最小波动率（绝对值），默认5%
+            min_volume_usdt: 最小24h成交量（USDT），默认500万
+            top_n: 返回TOP N币种，默认10个
+
+        Returns:
+            按波动率排序的机会币种列表
+        """
+
+        logger.info(
+            "market_data.discover_opportunity_coins",
+            min_volatility=min_volatility_percent,
+            min_volume=min_volume_usdt,
+            top_n=top_n
+        )
+
+        try:
+            # 获取所有24h ticker数据
+            response = await self._client.get(TICKER_ENDPOINT)
+            response.raise_for_status()
+            all_tickers = response.json()
+
+            # 筛选USDT交易对
+            usdt_pairs = [
+                t for t in all_tickers
+                if t['symbol'].endswith('USDT')
+                and t['symbol'] not in ['USDCUSDT', 'FDUSDUSDT', 'TUSDUSDT']  # 排除稳定币
+            ]
+
+            # 应用筛选条件
+            opportunities = []
+            for ticker_data in usdt_pairs:
+                try:
+                    price_change_pct = abs(float(ticker_data['priceChangePercent']))
+                    volume_usdt = float(ticker_data['quoteVolume'])
+
+                    # 条件：高波动 + 高成交量
+                    if price_change_pct >= min_volatility_percent and volume_usdt >= min_volume_usdt:
+                        ticker = self._parse_ticker(ticker_data['symbol'], ticker_data)
+                        opportunities.append(ticker)
+
+                except (KeyError, ValueError) as e:
+                    logger.warning(
+                        "market_data.parse_opportunity_failed",
+                        symbol=ticker_data.get('symbol'),
+                        error=str(e)
+                    )
+                    continue
+
+            # 按波动率降序排序，取TOP N
+            opportunities.sort(key=lambda t: abs(t.price_change_percent), reverse=True)
+            result = opportunities[:top_n]
+
+            logger.info(
+                "market_data.opportunity_coins_found",
+                total_candidates=len(opportunities),
+                returned=len(result),
+                top_symbols=[t.symbol for t in result[:5]]
+            )
+
+            return result
+
+        except Exception as e:
+            logger.exception("market_data.discover_opportunity_failed", error=str(e))
+            raise MarketDataError(f"Failed to discover opportunity coins: {e}") from e
+
     def _parse_ticker(self, symbol: str, data: Dict[str, Any]) -> Ticker:
         try:
             close_time = datetime.fromtimestamp(int(data["closeTime"]) / 1000, tz=timezone.utc)
@@ -304,6 +378,81 @@ class MarketDataTool(AsyncTool):
                 response = await self._client.get(endpoint, params=params)
                 response.raise_for_status()
                 return response.json()
+
+    async def get_ma(self, symbol: str, period: int = 20, interval: str = "1m") -> float:
+        """计算移动平均线（MA）。
+
+        Args:
+            symbol: 交易对符号
+            period: 计算周期
+            interval: K线时间间隔
+
+        Returns:
+            MA值
+        """
+        klines = await self.fetch_klines(symbol, interval=interval, limit=period)
+        if len(klines) < period:
+            raise MarketDataError(f"K线数量不足，需要{period}根，实际{len(klines)}根")
+
+        # 使用收盘价计算MA
+        close_prices = [k.close_price for k in klines]
+        ma = sum(close_prices) / len(close_prices)
+
+        logger.debug(
+            "market_data.ma_calculated",
+            symbol=symbol,
+            period=period,
+            ma=ma,
+            klines_count=len(klines)
+        )
+
+        return ma
+
+    async def get_rsi(self, symbol: str, period: int = 14, interval: str = "1m") -> float:
+        """计算相对强弱指标（RSI）。
+
+        Args:
+            symbol: 交易对符号
+            period: 计算周期
+            interval: K线时间间隔
+
+        Returns:
+            RSI值（0-100）
+        """
+        # RSI需要period+1根K线来计算period个价格变化
+        klines = await self.fetch_klines(symbol, interval=interval, limit=period + 1)
+        if len(klines) < period + 1:
+            raise MarketDataError(f"K线数量不足，需要{period+1}根，实际{len(klines)}根")
+
+        # 计算价格变化
+        close_prices = [k.close_price for k in klines]
+        price_changes = [close_prices[i] - close_prices[i-1] for i in range(1, len(close_prices))]
+
+        # 分离涨跌
+        gains = [change if change > 0 else 0 for change in price_changes]
+        losses = [abs(change) if change < 0 else 0 for change in price_changes]
+
+        # 计算平均涨跌
+        avg_gain = sum(gains) / period
+        avg_loss = sum(losses) / period
+
+        # 计算RSI
+        if avg_loss == 0:
+            rsi = 100.0
+        else:
+            rs = avg_gain / avg_loss
+            rsi = 100 - (100 / (1 + rs))
+
+        logger.debug(
+            "market_data.rsi_calculated",
+            symbol=symbol,
+            period=period,
+            rsi=rsi,
+            avg_gain=avg_gain,
+            avg_loss=avg_loss
+        )
+
+        return rsi
 
     async def close(self) -> None:
         if not self._client_provided:

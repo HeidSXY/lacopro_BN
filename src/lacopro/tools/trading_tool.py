@@ -83,6 +83,7 @@ class TradingTool(AsyncTool):
         self._lock = asyncio.Lock()
         self._database = database
         self.recv_window = recv_window
+        self._exchange_info_cache: Dict[str, Dict[str, Any]] = {}  # 交易规则缓存
 
     def set_mode(self, mode: TradingMode) -> None:
         logger.info("trading.mode_change", old=self.mode.value, new=mode.value)
@@ -178,28 +179,121 @@ class TradingTool(AsyncTool):
         except Exception as exc:  # noqa: BLE001
             logger.exception("trading.persist_failed", error=str(exc))
 
+    async def _get_symbol_filters(self, symbol: str) -> Dict[str, Any]:
+        """获取交易对的过滤器规则（带缓存）"""
+        if symbol in self._exchange_info_cache:
+            return self._exchange_info_cache[symbol]
+
+        try:
+            response = await self._client.get(
+                f"https://api.binance.com/api/v3/exchangeInfo",
+                params={"symbol": symbol}
+            )
+            response.raise_for_status()
+            data = response.json()
+
+            if not data.get("symbols"):
+                logger.warning("trading.no_symbol_info", symbol=symbol)
+                return {}
+
+            symbol_info = data["symbols"][0]
+            filters = {}
+
+            for f in symbol_info.get("filters", []):
+                filter_type = f.get("filterType")
+                if filter_type == "LOT_SIZE":
+                    filters["LOT_SIZE"] = {
+                        "minQty": float(f["minQty"]),
+                        "maxQty": float(f["maxQty"]),
+                        "stepSize": float(f["stepSize"])
+                    }
+                elif filter_type == "MIN_NOTIONAL":
+                    filters["MIN_NOTIONAL"] = {
+                        "minNotional": float(f.get("minNotional", f.get("notional", 0)))
+                    }
+                elif filter_type == "PRICE_FILTER":
+                    filters["PRICE_FILTER"] = {
+                        "minPrice": float(f["minPrice"]),
+                        "maxPrice": float(f["maxPrice"]),
+                        "tickSize": float(f["tickSize"])
+                    }
+
+            self._exchange_info_cache[symbol] = filters
+            logger.debug("trading.filters_cached", symbol=symbol, filters=filters)
+            return filters
+
+        except Exception as exc:
+            logger.error("trading.get_filters_failed", symbol=symbol, error=str(exc))
+            return {}
+
+    def _normalize_quantity(self, quantity: float, filters: Dict[str, Any]) -> float:
+        """根据LOT_SIZE规则规范化数量"""
+        if not filters or "LOT_SIZE" not in filters:
+            return quantity
+
+        lot_size = filters["LOT_SIZE"]
+        step_size = lot_size["stepSize"]
+        min_qty = lot_size["minQty"]
+        max_qty = lot_size["maxQty"]
+
+        # 向下取整到stepSize的整数倍
+        import math
+        precision = len(str(step_size).rstrip('0').split('.')[-1]) if '.' in str(step_size) else 0
+        normalized = math.floor(quantity / step_size) * step_size
+        normalized = round(normalized, precision)
+
+        # 检查范围
+        if normalized < min_qty:
+            logger.warning("trading.quantity_too_small",
+                          original=quantity,
+                          normalized=normalized,
+                          min_qty=min_qty)
+            return min_qty
+
+        if normalized > max_qty:
+            logger.warning("trading.quantity_too_large",
+                          original=quantity,
+                          normalized=normalized,
+                          max_qty=max_qty)
+            return max_qty
+
+        logger.debug("trading.quantity_normalized",
+                    original=quantity,
+                    normalized=normalized,
+                    step_size=step_size)
+        return normalized
+
     async def _execute_real_order(self, request: TradingRequest) -> TradingResult:
         """执行实盘交易订单"""
         try:
+            # 获取交易规则并规范化数量
+            filters = await self._get_symbol_filters(request.symbol)
+
+            normalized_qty = request.quantity
+            if request.quantity is not None and filters:
+                normalized_qty = self._normalize_quantity(request.quantity, filters)
+                if normalized_qty != request.quantity:
+                    logger.info("trading.quantity_adjusted",
+                               symbol=request.symbol,
+                               original=request.quantity,
+                               normalized=normalized_qty)
+
             # 构建订单参数
             params = {
                 "symbol": request.symbol,
                 "side": request.side.value,
                 "type": request.order_type.value,
             }
-            
-            # 添加数量
-            if request.quantity is not None:
-                if request.order_type == OrderType.MARKET:
-                    params["quoteOrderQty"] = request.quantity  # 市价单使用报价数量
-                else:
-                    params["quantity"] = request.quantity
-            
+
+            # 添加规范化后的数量
+            if normalized_qty is not None:
+                params["quantity"] = normalized_qty
+
             # 添加价格（限价单）
             if request.order_type == OrderType.LIMIT and request.price is not None:
                 params["price"] = request.price
                 params["timeInForce"] = "GTC"  # Good Till Cancelled
-            
+
             # 添加额外参数
             params.update(request.extra)
             
@@ -324,10 +418,20 @@ class TradingTool(AsyncTool):
                     data=signed_params,  # POST请求使用data而不是params
                     headers={"X-MBX-APIKEY": self.settings.binance_api_key},
                 )
-                response.raise_for_status()
+
+                # 先解析响应，获取币安错误详情
                 data = response.json()
+
+                # 检查币安API错误
                 if isinstance(data, dict) and data.get("code"):
-                    raise Exception(f"Binance API error: {data}")
+                    logger.error("binance.api_error_detail",
+                               code=data.get("code"),
+                               msg=data.get("msg"),
+                               full_response=data)
+                    raise Exception(f"Binance API error {data.get('code')}: {data.get('msg')}")
+
+                # 检查HTTP状态码
+                response.raise_for_status()
                 return data
 
 

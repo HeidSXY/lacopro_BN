@@ -11,6 +11,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 import structlog
 
 from lacopro.agent.events import AgentEvent, EventPriority, EventType, EventQueue
+from lacopro.agent.trading_state import get_trading_state
 
 logger = structlog.get_logger("scheduler")
 
@@ -52,6 +53,16 @@ class SchedulerService:
             raise ValueError("seconds 必须大于 0")
 
         async def _emit_tick() -> None:
+            # 检查交易状态 - 如果完全暂停，则跳过事件发送
+            trading_state = get_trading_state()
+            if not trading_state.should_trigger_analysis:
+                logger.debug(
+                    "scheduler.tick_skipped_paused",
+                    mode=trading_state.mode.value,
+                    seconds=seconds
+                )
+                return
+
             event = AgentEvent.create(
                 EventType.SCHEDULED_TICK,
                 source=source,

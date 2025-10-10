@@ -202,6 +202,98 @@ class Orchestrator:
                 step.result = result
                 break
 
+    async def _send_trade_execution_notification(
+        self, plan, before_observation: Observation, after_observation: Observation, trade_results
+    ) -> None:
+        """发送交易执行结果通知到Telegram。"""
+        if not self._notifier:
+            return
+
+        try:
+            metadata = plan.metadata or {}
+            decision = metadata.get("decision", {})
+            action = decision.get("action", "UNKNOWN")
+            symbol = decision.get("symbol", "N/A")
+            confidence = decision.get("confidence", 0.0)
+            risk_level = decision.get("risk_level", "UNKNOWN")
+            reason = decision.get("reason", "无详细理由")
+
+            # 交易前后账户对比
+            before_equity = before_observation.snapshot.total_equity
+            after_equity = after_observation.snapshot.total_equity
+            equity_change = after_equity - before_equity
+            equity_change_pct = (equity_change / before_equity * 100) if before_equity > 0 else 0
+
+            before_cash = before_observation.snapshot.cash_balance
+            after_cash = after_observation.snapshot.cash_balance
+            cash_change = after_cash - before_cash
+
+            # 交易执行结果
+            execution_info = ""
+            success_count = 0
+            failed_count = 0
+
+            for request, result in trade_results:
+                if result and result.success and result.executed:
+                    success_count += 1
+                    side_emoji = "🟢" if request.side.value == "BUY" else "🔴"
+                    execution_info += f"{side_emoji} {request.side.value} {request.symbol}\n"
+                    execution_info += f"   数量: {result.filled_quantity}\n"
+                    execution_info += f"   成交价: ${result.avg_price:,.2f}\n"
+                    execution_info += f"   订单号: {result.order_id}\n"
+                    execution_info += f"   ✅ 成交成功\n"
+                else:
+                    failed_count += 1
+                    execution_info += f"❌ {request.side.value} {request.symbol} × {request.quantity}\n"
+                    execution_info += f"   ❌ 下单失败\n"
+
+            # 市场信息
+            market_info = ""
+            if after_observation.market and after_observation.market.tickers:
+                for sym, ticker in list(after_observation.market.tickers.items())[:3]:
+                    market_info += f"• {sym}: ${ticker.last_price:,.2f} ({ticker.price_change_percent:+.2f}%)\n"
+
+            # 构建消息
+            result_emoji = "✅" if failed_count == 0 else ("⚠️" if success_count > 0 else "❌")
+
+            message = f"""
+{result_emoji} **交易执行报告** {result_emoji}
+
+━━━━━━━━━━━━━━━━━━━━
+🎯 **AI决策摘要**
+• 动作: {action} {symbol}
+• 置信度: {confidence:.1%}
+• 风险等级: {risk_level}
+• 理由: {reason[:100]}{'...' if len(reason) > 100 else ''}
+
+━━━━━━━━━━━━━━━━━━━━
+📊 **执行结果**
+{execution_info}
+━━━━━━━━━━━━━━━━━━━━
+💼 **账户变化**
+• 总权益: ${before_equity:,.2f} → ${after_equity:,.2f} ({equity_change:+,.2f} USDT, {equity_change_pct:+.2f}%)
+• 可用现金: ${before_cash:,.2f} → ${after_cash:,.2f} ({cash_change:+,.2f} USDT)
+
+━━━━━━━━━━━━━━━━━━━━
+📈 **当前市场**
+{market_info}
+━━━━━━━━━━━━━━━━━━━━
+🤖 **系统信息**
+• LLM: {metadata.get('llm_provider', 'unknown')}/{metadata.get('llm_model', 'unknown')}
+• 交易模式: {"实盘" if self._trading_tool and self._trading_tool.mode.value == "real" else "模拟"}
+• 时间: {after_observation.event.created_at.strftime("%Y-%m-%d %H:%M:%S")}
+"""
+
+            await self._notifier.send(
+                subject=f"交易执行: {result_emoji} {action} {symbol}",
+                content=message,
+                level=NotificationLevel.INFO
+            )
+            logger.info("trade_execution_notification_sent", success=success_count, failed=failed_count)
+
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("trade_execution_notification_failed", error=str(exc))
+
     async def _send_decision_notification(self, plan, observation: Observation) -> None:
         """发送GPT决策通知到Telegram。"""
         if not self._notifier:
@@ -259,6 +351,43 @@ class Orchestrator:
 • Function Calling: ✅ 启用
 """
 
+            # 机会币种发现信息
+            opportunity_info = ""
+            opportunities = metadata.get("opportunity_coins", [])
+            if opportunities:
+                # 只显示前3个机会币种
+                top_opportunities = opportunities[:3]
+                opportunity_info = "\n━━━━━━━━━━━━━━━━━━━━\n"
+                opportunity_info += "🎯 **机会币种发现**\n"
+                for i, opp in enumerate(top_opportunities, 1):
+                    # 假设opp是字典格式: {"symbol": "BTCUSDT", "volatility": 5.5, "volume": 1000000}
+                    if isinstance(opp, dict):
+                        sym = opp.get("symbol", "UNKNOWN")
+                        vol = opp.get("volatility", 0.0)
+                        opportunity_info += f"{i}. {sym}: 波动{vol:+.2f}%\n"
+                    else:
+                        # 如果只是字符串
+                        opportunity_info += f"{i}. {opp}\n"
+
+            # 智能仓位管理信息
+            position_sizing_info = ""
+            position_calc = metadata.get("position_calculation")
+            if position_calc:
+                suggested_usdt = position_calc.get("suggested_usdt", 0.0)
+                position_ratio = position_calc.get("position_ratio", 0.0)
+                reason = position_calc.get("reason", "")
+                max_reached = position_calc.get("max_positions_reached", False)
+
+                position_sizing_info = "\n━━━━━━━━━━━━━━━━━━━━\n"
+                position_sizing_info += "💰 **智能仓位管理**\n"
+                if max_reached:
+                    position_sizing_info += "⚠️ 已达持仓上限（3个），建议HOLD\n"
+                else:
+                    position_sizing_info += f"• 建议投入: ${suggested_usdt:.2f} USDT\n"
+                    position_sizing_info += f"• 仓位比例: {position_ratio*100:.2f}%\n"
+                    if reason:
+                        position_sizing_info += f"• 计算依据: {reason}\n"
+
             message = f"""
 {emoji} **AI交易决策报告** {action_emoji}
 
@@ -271,7 +400,7 @@ class Orchestrator:
 ━━━━━━━━━━━━━━━━━━━━
 💭 **决策理由**
 {reason}
-{enhanced_info}
+{enhanced_info}{opportunity_info}{position_sizing_info}
 ━━━━━━━━━━━━━━━━━━━━
 💼 **账户状态**
 • 总权益: ${equity:,.2f} USDT
@@ -349,11 +478,9 @@ class Orchestrator:
             except Exception as exc:  # noqa: BLE001
                 logger.exception("plan.persist_failed", error=str(exc))
 
-        # 发送Telegram通知
-        await self._send_decision_notification(plan, observation)
-
-        # 如果没有实际交易，流程结束
+        # 如果没有实际交易，发送决策通知后流程结束
         if not has_trades:
+            await self._send_decision_notification(plan, observation)
             logger.info("reasoner.no_trades_to_execute")
             return
 
@@ -375,9 +502,13 @@ class Orchestrator:
             logger.warning("pipeline.no_trading_tool")
             return
 
+        # 存储交易执行结果
+        trade_results = []
+
         for request in plan.trades:
             try:
                 result: TradingResult = await self._trading_tool.place_order(request)
+                trade_results.append((request, result))
             except Exception as exc:  # noqa: BLE001
                 logger.exception(
                     "trading.execution_failed",
@@ -385,6 +516,8 @@ class Orchestrator:
                     error=str(exc),
                 )
                 self._mark_step(plan, "submit_order", status="failed", result=str(exc))
+                # 记录失败的交易
+                trade_results.append((request, None))
                 continue
 
             self._mark_step(
@@ -403,6 +536,17 @@ class Orchestrator:
                 order_id=result.order_id,
                 executed=result.executed,
             )
+
+        # 交易执行后，获取新的账户状态并发送通知
+        if self._context_builder:
+            try:
+                # 重新构建观察对象获取最新状态
+                new_observation = await self._context_builder.build(event)
+                await self._send_trade_execution_notification(
+                    plan, observation, new_observation, trade_results
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("trade_notification_failed", error=str(exc))
 
 async def _demo_bootstrap() -> None:
     """当模块直接运行时，启动一个简单的演示循环。"""

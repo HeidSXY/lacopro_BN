@@ -295,6 +295,111 @@ class PortfolioTool(AsyncTool):
                 return None
         return self._market_data_tool
 
+    def calculate_position_size(
+        self,
+        symbol: str,
+        total_equity: float,
+        current_price: float,
+        risk_level: str,
+        confidence: float,
+        current_positions_count: int,
+    ) -> Dict[str, Any]:
+        """智能计算建议仓位大小。
+
+        Args:
+            symbol: 交易对
+            total_equity: 总权益（USDT）
+            current_price: 当前价格
+            risk_level: 风险等级 (HIGH/MEDIUM/LOW)
+            confidence: 置信度 (0-1)
+            current_positions_count: 当前持仓数量
+
+        Returns:
+            {
+                "suggested_usdt": 50.0,      # 建议投入USDT
+                "suggested_quantity": 0.02,  # 建议购买数量
+                "position_ratio": 0.1,       # 占总权益比例
+                "max_positions_reached": False,  # 是否达到最大持仓数
+                "reason": "风险LOW+置信度0.8，建议10%仓位"
+            }
+        """
+
+        # 最大持仓数量限制
+        MAX_POSITIONS = 3
+
+        if current_positions_count >= MAX_POSITIONS:
+            logger.warning(
+                "portfolio.max_positions_reached",
+                current=current_positions_count,
+                max=MAX_POSITIONS
+            )
+            return {
+                "suggested_usdt": 0.0,
+                "suggested_quantity": 0.0,
+                "position_ratio": 0.0,
+                "max_positions_reached": True,
+                "reason": f"已达到最大持仓数量{MAX_POSITIONS}，建议HOLD"
+            }
+
+        # 风险等级对应的仓位范围
+        risk_ranges = {
+            "LOW": (0.10, 0.15),      # 10-15%
+            "MEDIUM": (0.05, 0.10),   # 5-10%
+            "HIGH": (0.03, 0.05),     # 3-5%
+        }
+
+        # 获取仓位范围
+        min_ratio, max_ratio = risk_ranges.get(risk_level.upper(), (0.05, 0.10))
+
+        # 根据置信度调整：
+        # confidence > 0.8: 使用上限
+        # 0.6 < confidence < 0.8: 使用中位数
+        # confidence < 0.6: 使用下限
+        if confidence >= 0.8:
+            ratio = max_ratio
+        elif confidence >= 0.6:
+            ratio = (min_ratio + max_ratio) / 2
+        else:
+            ratio = min_ratio
+
+        # 根据当前持仓数量调整（风险分散）
+        position_adjustment = {
+            0: 1.0,    # 无持仓，可用全额
+            1: 0.9,    # 1个持仓，降低10%
+            2: 0.75,   # 2个持仓，降低25%
+        }
+        ratio *= position_adjustment.get(current_positions_count, 0.5)
+
+        # 计算建议投入金额
+        suggested_usdt = total_equity * ratio
+        suggested_quantity = suggested_usdt / current_price if current_price > 0 else 0.0
+
+        reason = (
+            f"风险{risk_level}+置信度{confidence:.2f}，"
+            f"建议{ratio*100:.1f}%仓位"
+        )
+        if current_positions_count > 0:
+            reason += f"（已有{current_positions_count}个持仓，降低比例）"
+
+        result = {
+            "suggested_usdt": round(suggested_usdt, 2),
+            "suggested_quantity": round(suggested_quantity, 6),
+            "position_ratio": round(ratio, 4),
+            "max_positions_reached": False,
+            "reason": reason
+        }
+
+        logger.info(
+            "portfolio.position_size_calculated",
+            symbol=symbol,
+            risk_level=risk_level,
+            confidence=confidence,
+            current_positions=current_positions_count,
+            **result
+        )
+
+        return result
+
 
 __all__ = [
     "PortfolioTool",
