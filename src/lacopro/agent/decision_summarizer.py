@@ -66,33 +66,39 @@ class DecisionSummarizer:
             decision = metadata.get("decision", {})
             action = decision.get("action", "UNKNOWN")
             symbol = decision.get("symbol", "N/A")
-            quantity = decision.get("quantity", 0.0)
             confidence = decision.get("confidence", 0.0)
-            risk_level = decision.get("risk_level", "UNKNOWN")
+            risk_level = metadata.get("risk_level", "UNKNOWN")
             reason = decision.get("reason", "")
 
             # 增强推理信息
             reasoning_steps = metadata.get("reasoning_steps", 0)
             tool_calls = metadata.get("tool_calls", 0)
-            conversation_id = metadata.get("conversation_id", "")
 
-            # 仓位计算信息
-            position_calculation = metadata.get("position_calculation", {})
-            suggested_usdt = position_calculation.get("suggested_usdt", 0.0)
-            position_ratio = position_calculation.get("position_ratio", 0.0)
+            # 【NEW】提取完整分析流程（这些字段包含详细的推理过程）
+            reasoning_summary = decision.get("reasoning_summary", "")
+            risk_assessment = decision.get("risk_assessment", "")
+            strategy_refinement = decision.get("strategy_refinement", "")
 
-            # 构建上下文信息
-            context = f"""
-【AI决策完整信息】
-动作: {action} {symbol}
-数量: {quantity}
-置信度: {confidence:.0%}
-风险: {risk_level}
-推理轮次: {reasoning_steps}轮
-工具调用: {tool_calls}次
-建议仓位: {suggested_usdt:.2f} USDT ({position_ratio:.1%})
-决策理由: {reason}
-"""
+            # 构建丰富的上下文信息（包含完整分析流程）
+            context_parts = []
+
+            # 1. 推理过程摘要（核心分析）
+            if reasoning_summary:
+                context_parts.append(f"【分析过程】{reasoning_summary[:200]}")
+
+            # 2. 风险评估
+            if risk_assessment:
+                context_parts.append(f"【风险评估】{risk_assessment[:150]}")
+
+            # 3. 策略思考
+            if strategy_refinement:
+                context_parts.append(f"【策略】{strategy_refinement[:150]}")
+
+            # 4. 决策结论
+            context_parts.append(f"【决策】{action} {symbol} (置信{confidence:.0%}, 风险{risk_level}, {reasoning_steps}轮推理, {tool_calls}次工具)")
+            context_parts.append(f"【理由】{reason}")
+
+            context = "\n".join(context_parts)
 
             # 调用nano模型生成摘要
             summary = await self._call_nano_llm(context, max_length)
@@ -126,8 +132,8 @@ class DecisionSummarizer:
         Returns:
             生成的摘要文本
         """
-        # 极简化提示词：去掉所有冗余指令，直接提供数据
-        prompt = f"总结（50字内）：{context}"
+        # 优化提示词：要求生动有趣，像讲故事
+        prompt = f"用简短生动的语言总结AI的交易决策（50字内，像给朋友讲有趣的故事）：\n{context}"
 
         try:
             response = await self._client.post(
