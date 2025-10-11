@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     yunwu_primary_model: str = Field(..., alias="YUNWU_PRIMARY_MODEL")
     yunwu_secondary_model: str = Field(..., alias="YUNWU_SECONDARY_MODEL")
     yunwu_default_models: str = Field(..., alias="YUNWU_DEFAULT_MODELS")
+    yunwu_nano_api_key: str = Field(..., alias="YUNWU_nano_API_KEY")
+    yunwu_nano_default_model: str = Field(..., alias="YUNWU_nano_DEFAULT_MODEL")
 
     # LLM - Doubao
     doubao_api_base: str = Field(..., alias="DOUBAO_API_BASE")

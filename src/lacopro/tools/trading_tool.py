@@ -294,9 +294,11 @@ class TradingTool(AsyncTool):
                 params["price"] = request.price
                 params["timeInForce"] = "GTC"  # Good Till Cancelled
 
-            # 添加额外参数
-            params.update(request.extra)
-            
+            # 注意：request.extra包含内部元数据（source, confidence, risk_level等）
+            # 这些不应该发送给币安API，仅用于内部记录
+            # 如果将来需要支持币安API的特殊参数（如newClientOrderId），
+            # 应该在extra中使用特殊前缀并在这里过滤提取
+
             # 发送订单到币安
             response_data = await self._signed_post(
                 endpoint="https://api.binance.com/api/v3/order",

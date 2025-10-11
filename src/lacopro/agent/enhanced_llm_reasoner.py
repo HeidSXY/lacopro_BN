@@ -508,13 +508,25 @@ class EnhancedLLMReasoner(Reasoner):
 """
     
     def _format_observation(self, observation: Observation) -> str:
-        """格式化观测数据。"""
-        
+        """格式化观测数据（包含记忆上下文）。"""
+
         snapshot = observation.snapshot
         metrics = observation.metrics
-        
+
+        # 添加记忆上下文
+        memory_section = ""
+        if observation.memory_context:
+            memory_section = f"""
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+## 📚 历史记忆与上下文
+
+{observation.memory_context}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+"""
+
         return f"""
-**账户状态**：
+{memory_section}**账户状态**：
 - 总权益：{snapshot.total_equity:.2f} USDT
 - 现金余额：{snapshot.cash_balance:.2f} USDT
 - 未实现盈亏：{snapshot.unrealized_pnl:.2f} USDT

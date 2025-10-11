@@ -13,8 +13,10 @@ from typing import Any, Optional
 import structlog
 
 from lacopro.agent.context import ContextBuilder, Observation
+from lacopro.agent.decision_summarizer import DecisionSummarizer
 from lacopro.agent.enhanced_llm_reasoner import EnhancedLLMReasoner
 from lacopro.agent.llm_reasoner import LLMReasoner
+from lacopro.agent.memory_system import DecisionContext
 from lacopro.agent.reasoner import Reasoner, ReasonerResult, RuleBasedReasoner, SimpleRuleReasoner
 from lacopro.config.logging import configure_logging
 from lacopro.config.settings import get_settings
@@ -44,6 +46,7 @@ class Orchestrator:
         reasoner: Optional[Reasoner] = None,
         trading_tool: Optional[TradingTool] = None,
         notifier: Optional[Any] = None,
+        summarizer: Optional[DecisionSummarizer] = None,
     ) -> None:
         self.queue = queue or EventQueue()
         self._running = False
@@ -54,6 +57,7 @@ class Orchestrator:
         self._reasoner = reasoner
         self._trading_tool = trading_tool
         self._notifier = notifier
+        self._summarizer = summarizer or DecisionSummarizer()
 
     async def start(self) -> None:
         if self._running:
@@ -256,15 +260,22 @@ class Orchestrator:
             # 构建消息
             result_emoji = "✅" if failed_count == 0 else ("⚠️" if success_count > 0 else "❌")
 
+            # 使用nano模型生成智能摘要（交易执行报告）
+            ai_summary = f"{action} {symbol}: {reason[:100]}{'...' if len(reason) > 100 else ''}"  # 默认降级方案
+            try:
+                ai_summary = await self._summarizer.generate_summary(
+                    metadata=metadata,
+                    max_length=180,
+                )
+            except Exception as exc:
+                logger.warning("trade_execution_summary.generation_failed", error=str(exc))
+
             message = f"""
 {result_emoji} **交易执行报告** {result_emoji}
 
 ━━━━━━━━━━━━━━━━━━━━
 🎯 **AI决策摘要**
-• 动作: {action} {symbol}
-• 置信度: {confidence:.1%}
-• 风险等级: {risk_level}
-• 理由: {reason[:100]}{'...' if len(reason) > 100 else ''}
+{ai_summary}
 
 ━━━━━━━━━━━━━━━━━━━━
 📊 **执行结果**
@@ -293,6 +304,52 @@ class Orchestrator:
 
         except Exception as exc:  # noqa: BLE001
             logger.exception("trade_execution_notification_failed", error=str(exc))
+
+    async def _record_decision_to_memory(self, plan, observation: Observation) -> None:
+        """将决策记录到记忆系统。"""
+        if not self._context_builder:
+            return
+
+        try:
+            metadata = plan.metadata or {}
+            decision = metadata.get("decision", {})
+
+            # 提取机会币种信息
+            opportunities = []
+            if metadata.get("opportunity_coins"):
+                opportunities = [
+                    f"{opp.get('symbol', 'UNKNOWN')} {opp.get('volatility', 0):+.2f}%"
+                    if isinstance(opp, dict) else str(opp)
+                    for opp in metadata["opportunity_coins"][:3]
+                ]
+
+            # 构建决策上下文
+            context = DecisionContext(
+                timestamp=observation.collected_at,
+                decision_type=decision.get("action", "UNKNOWN"),
+                symbol=decision.get("symbol", "NO_TRADE"),
+                confidence=decision.get("confidence", 0.0),
+                risk_level=decision.get("risk_level", "UNKNOWN"),
+                reasoning=decision.get("reason", "")[:200],  # 限制长度
+                market_view=metadata.get("market_summary", "")[:100] if metadata.get("market_summary") else "",
+                opportunity_coins=opportunities,
+                rejected_reason=decision.get("reason", "")[:100] if decision.get("action") == "HOLD" else None,
+                tools_used=list(set(metadata.get("tools_called", []))),
+                reasoning_rounds=metadata.get("reasoning_steps", 0),
+            )
+
+            # 添加到记忆系统
+            self._context_builder.memory_system.add_decision(context)
+
+            logger.info(
+                "memory_system.decision_recorded",
+                decision_type=context.decision_type,
+                symbol=context.symbol,
+                confidence=context.confidence,
+            )
+
+        except Exception as exc:
+            logger.warning("memory_system.record_failed", error=str(exc))
 
     async def _send_decision_notification(self, plan, observation: Observation) -> None:
         """发送GPT决策通知到Telegram。"""
@@ -388,6 +445,16 @@ class Orchestrator:
                     if reason:
                         position_sizing_info += f"• 计算依据: {reason}\n"
 
+            # 使用nano模型生成智能摘要
+            ai_summary = reason[:100] + "..." if len(reason) > 100 else reason  # 默认降级方案
+            try:
+                ai_summary = await self._summarizer.generate_summary(
+                    metadata=metadata,
+                    max_length=200,
+                )
+            except Exception as exc:
+                logger.warning("decision_summary.generation_failed", error=str(exc))
+
             message = f"""
 {emoji} **AI交易决策报告** {action_emoji}
 
@@ -398,8 +465,8 @@ class Orchestrator:
 • 风险等级: {risk_level}
 
 ━━━━━━━━━━━━━━━━━━━━
-💭 **决策理由**
-{reason}
+💭 **AI决策摘要**
+{ai_summary}
 {enhanced_info}{opportunity_info}{position_sizing_info}
 ━━━━━━━━━━━━━━━━━━━━
 💼 **账户状态**
@@ -477,6 +544,9 @@ class Orchestrator:
                 logger.info("plan.persisted", action_type=action_type)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("plan.persist_failed", error=str(exc))
+
+        # 记录决策到记忆系统
+        await self._record_decision_to_memory(plan, observation)
 
         # 如果没有实际交易，发送决策通知后流程结束
         if not has_trades:

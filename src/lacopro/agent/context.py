@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import structlog
 
 from lacopro.agent.events import AgentEvent, EventType
+from lacopro.agent.memory_system import TradingMemory
 from lacopro.tools.market_data_tool import MarketDataError, MarketDataTool, Ticker
 from lacopro.tools.portfolio_tool import PortfolioSnapshot, PortfolioTool
 
@@ -57,6 +58,7 @@ class Observation:
     metrics: Dict[str, Any] = field(default_factory=dict)
     collected_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     metadata: Dict[str, Any] = field(default_factory=dict)
+    memory_context: str = ""  # 记忆系统提供的上下文
 
 
 class ContextBuilder:
@@ -67,12 +69,14 @@ class ContextBuilder:
         portfolio_tool: PortfolioTool,
         *,
         market_data_tool: Optional[MarketDataTool] = None,
+        memory_system: Optional[TradingMemory] = None,
         max_assets: int = 8,
         market_cache_ttl_seconds: int = 10,
         observation_cache_ttl_seconds: int = 5,
     ) -> None:
         self._portfolio_tool = portfolio_tool
         self._market_data_tool = market_data_tool
+        self._memory_system = memory_system or TradingMemory()
         self._max_assets = max(max_assets, 1)
         self._market_cache_ttl = timedelta(seconds=max(market_cache_ttl_seconds, 0))
         self._observation_cache_ttl = timedelta(seconds=max(observation_cache_ttl_seconds, 0))
@@ -124,12 +128,17 @@ class ContextBuilder:
         snapshot = await self._portfolio_tool.fetch_snapshot()
         market = await self._collect_market(snapshot, event)
         metrics = self._compute_metrics(snapshot)
+
+        # 获取记忆上下文
+        memory_context = self._memory_system.get_full_context()
+
         observation = Observation(
             event=event,
             snapshot=snapshot,
             market=market,
             metrics=metrics,
             metadata=metadata or {},
+            memory_context=memory_context,
         )
 
         # 更新缓存
@@ -232,6 +241,11 @@ class ContextBuilder:
         self._observation_cache = None
         self._market_cache = None
         logger.info("context.cache_cleared")
+
+    @property
+    def memory_system(self) -> TradingMemory:
+        """获取记忆系统实例（用于外部记录决策）。"""
+        return self._memory_system
 
 
 __all__ = ["ContextBuilder", "Observation", "MarketContext", "ContextCacheStats"]
