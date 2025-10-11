@@ -126,20 +126,8 @@ class DecisionSummarizer:
         Returns:
             生成的摘要文本
         """
-        prompt = f"""你是一个AI决策摘要助手，负责将详细的交易决策信息总结为简洁易读的摘要。
-
-**输入信息**：
-{context}
-
-**摘要要求**：
-1. 最多50字
-2. 格式：[动作]+[标的]+[核心理由1-2句话]
-3. 不要罗列参数细节
-
-**示例**：
-"BUY SCRT: 高波动+超跌反弹机会，5%仓位入场"
-
-直接输出摘要："""
+        # 极简化提示词：去掉所有冗余指令，直接提供数据
+        prompt = f"总结（50字内）：{context}"
 
         try:
             response = await self._client.post(
@@ -154,7 +142,7 @@ class DecisionSummarizer:
                         {"role": "user", "content": prompt}
                     ],
                     "temperature": 0.3,
-                    "max_tokens": 1000,  # 设置宽松的限制，确保nano有足够空间生成完整摘要
+                    # 完全移除max_tokens限制，让nano自由生成
                 },
             )
 
