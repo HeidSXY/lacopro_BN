@@ -163,7 +163,23 @@ class DecisionSummarizer:
             response.raise_for_status()
             data = response.json()
 
-            summary = data["choices"][0]["message"]["content"].strip()
+            # DEBUG: 输出完整响应以诊断问题
+            logger.info(
+                "nano_llm.raw_response",
+                model=self.nano_model,
+                response_keys=list(data.keys()),
+                choices_count=len(data.get("choices", [])),
+                first_choice=data.get("choices", [{}])[0] if data.get("choices") else None,
+            )
+
+            summary = data["choices"][0]["message"]["content"]
+
+            # 处理None或空content
+            if summary is None:
+                logger.warning("nano_llm.content_is_null", model=self.nano_model)
+                summary = ""
+            else:
+                summary = summary.strip()
 
             # 确保长度不超限
             if len(summary) > max_length:

@@ -257,16 +257,29 @@ class Orchestrator:
                 for sym, ticker in list(after_observation.market.tickers.items())[:3]:
                     market_info += f"• {sym}: ${ticker.last_price:,.2f} ({ticker.price_change_percent:+.2f}%)\n"
 
+            # 如果market_info为空，提供默认提示
+            if not market_info:
+                market_info = "（市场数据暂时不可用）"
+
             # 构建消息
             result_emoji = "✅" if failed_count == 0 else ("⚠️" if success_count > 0 else "❌")
 
             # 使用nano模型生成智能摘要（交易执行报告）
             ai_summary = f"{action} {symbol}: {reason[:100]}{'...' if len(reason) > 100 else ''}"  # 默认降级方案
             try:
-                ai_summary = await self._summarizer.generate_summary(
+                generated_summary = await self._summarizer.generate_summary(
                     metadata=metadata,
                     max_length=180,
                 )
+                # 如果生成的摘要不为空，使用生成的摘要
+                if generated_summary and generated_summary.strip():
+                    ai_summary = generated_summary
+                else:
+                    logger.warning(
+                        "trade_execution_summary.empty_result",
+                        fallback_used=True,
+                        reason="nano model returned empty content"
+                    )
             except Exception as exc:
                 logger.warning("trade_execution_summary.generation_failed", error=str(exc))
 
@@ -448,10 +461,19 @@ class Orchestrator:
             # 使用nano模型生成智能摘要
             ai_summary = reason[:100] + "..." if len(reason) > 100 else reason  # 默认降级方案
             try:
-                ai_summary = await self._summarizer.generate_summary(
+                generated_summary = await self._summarizer.generate_summary(
                     metadata=metadata,
                     max_length=200,
                 )
+                # 如果生成的摘要不为空，使用生成的摘要
+                if generated_summary and generated_summary.strip():
+                    ai_summary = generated_summary
+                else:
+                    logger.warning(
+                        "decision_summary.empty_result",
+                        fallback_used=True,
+                        reason="nano model returned empty content"
+                    )
             except Exception as exc:
                 logger.warning("decision_summary.generation_failed", error=str(exc))
 
