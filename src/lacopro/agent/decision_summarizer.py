@@ -154,7 +154,7 @@ class DecisionSummarizer:
                         {"role": "user", "content": prompt}
                     ],
                     "temperature": 0.3,
-                    "max_tokens": 150,  # 降低到150，强制nano生成更简洁的摘要
+                    "max_tokens": 1000,  # 设置宽松的限制，确保nano有足够空间生成完整摘要
                 },
             )
 

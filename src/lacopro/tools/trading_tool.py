@@ -286,8 +286,24 @@ class TradingTool(AsyncTool):
             }
 
             # 添加规范化后的数量
+            # 重要：币安API不接受科学计数法（1e-05），必须转换为普通小数格式（0.00001）
             if normalized_qty is not None:
-                params["quantity"] = normalized_qty
+                # 使用format确保不会出现科学计数法
+                # 获取LOT_SIZE的精度来确定小数位数
+                if filters:
+                    lot_size = next((f for f in filters if f["filterType"] == "LOT_SIZE"), None)
+                    if lot_size:
+                        step_size = lot_size["stepSize"]
+                        # 计算精度（小数位数）
+                        precision = len(str(step_size).rstrip('0').split('.')[-1]) if '.' in str(step_size) else 0
+                        # 格式化为固定精度的小数字符串
+                        params["quantity"] = f"{normalized_qty:.{precision}f}"
+                    else:
+                        # 如果没有LOT_SIZE，使用默认8位精度
+                        params["quantity"] = f"{normalized_qty:.8f}".rstrip('0').rstrip('.')
+                else:
+                    # 没有filters时的降级方案
+                    params["quantity"] = f"{normalized_qty:.8f}".rstrip('0').rstrip('.')
 
             # 添加价格（限价单）
             if request.order_type == OrderType.LIMIT and request.price is not None:
