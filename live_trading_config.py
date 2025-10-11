@@ -84,7 +84,10 @@ async def start_live_trading():
         database=database,
     )
 
-    context_builder = ContextBuilder(portfolio_tool)
+    context_builder = ContextBuilder(
+        portfolio_tool,
+        market_data_tool=market_data_tool  # 添加市场数据工具，用于获取市场快照
+    )
     # 使用增强版LLM推理器（支持Function Calling和多轮推理）
     reasoner = EnhancedLLMReasoner(
         settings=settings,

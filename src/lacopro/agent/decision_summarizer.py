@@ -132,16 +132,14 @@ class DecisionSummarizer:
 {context}
 
 **摘要要求**：
-1. 长度：{max_length}字符以内
-2. 包含：动作(BUY/SELL/HOLD)、标的、核心理由
-3. 风格：简洁、专业、可读性强
-4. 格式：一段话，不要分点列举
-5. 重点：说明"为什么做这个决策"，而不是罗列参数
+1. 最多50字
+2. 格式：[动作]+[标的]+[核心理由1-2句话]
+3. 不要罗列参数细节
 
-**摘要示例**：
-"基于SCRTUSDT日内+14.84%波动和34M高成交量，以5%仓位(25 USDT)入场，风险MEDIUM但流动性充足，设置-10%止损和+20%止盈，符合3仓分散策略。"
+**示例**：
+"BUY SCRT: 高波动+超跌反弹机会，5%仓位入场"
 
-请直接输出摘要，不要加任何前缀或解释："""
+直接输出摘要："""
 
         try:
             response = await self._client.post(
@@ -156,23 +154,38 @@ class DecisionSummarizer:
                         {"role": "user", "content": prompt}
                     ],
                     "temperature": 0.3,
-                    "max_tokens": 300,
+                    "max_tokens": 150,  # 降低到150，强制nano生成更简洁的摘要
                 },
             )
 
             response.raise_for_status()
             data = response.json()
 
+            # 检查finish_reason
+            first_choice = data.get("choices", [{}])[0] if data.get("choices") else {}
+            finish_reason = first_choice.get("finish_reason", "unknown")
+
             # DEBUG: 输出完整响应以诊断问题
             logger.info(
                 "nano_llm.raw_response",
                 model=self.nano_model,
+                finish_reason=finish_reason,
                 response_keys=list(data.keys()),
                 choices_count=len(data.get("choices", [])),
-                first_choice=data.get("choices", [{}])[0] if data.get("choices") else None,
             )
 
-            summary = data["choices"][0]["message"]["content"]
+            summary = first_choice.get("message", {}).get("content")
+
+            # 处理finish_reason='length'情况：token不足导致生成截断
+            if finish_reason == "length":
+                logger.warning(
+                    "nano_llm.token_limit_reached",
+                    model=self.nano_model,
+                    context_length=len(context),
+                    message="max_tokens不足，摘要被截断为空，使用降级方案"
+                )
+                # 返回空字符串，让外层使用降级方案
+                return ""
 
             # 处理None或空content
             if summary is None:
