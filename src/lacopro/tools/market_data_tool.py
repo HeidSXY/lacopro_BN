@@ -277,7 +277,7 @@ class MarketDataTool(AsyncTool):
         self._kline_cache.clear()
         logger.info("market_data.cache_cleared")
 
-    async def discover_opportunity_coins(
+    def discover_opportunity_coins(
         self,
         min_volatility_percent: float = 5.0,
         min_volume_usdt: float = 5_000_000.0,
@@ -302,10 +302,13 @@ class MarketDataTool(AsyncTool):
         )
 
         try:
-            # 获取所有24h ticker数据
-            response = await self._client.get(TICKER_ENDPOINT)
-            response.raise_for_status()
-            all_tickers = response.json()
+            # 修复：使用同步客户端避免event loop冲突
+            # 原因：此方法从tools_registry的_run_async调用，会在不同event loop中执行
+            with httpx.Client(timeout=10.0, base_url="https://api.binance.com") as sync_client:
+                # 获取所有24h ticker数据
+                response = sync_client.get(TICKER_ENDPOINT)
+                response.raise_for_status()
+                all_tickers = response.json()
 
             # 筛选USDT交易对
             usdt_pairs = [

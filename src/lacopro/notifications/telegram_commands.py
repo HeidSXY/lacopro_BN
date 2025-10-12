@@ -12,6 +12,9 @@ import httpx
 from lacopro.config.model_manager import get_model_manager, SUPPORTED_MODELS
 from lacopro.agent.events import AgentEvent, EventType, EventPriority
 from lacopro.agent.trading_state import get_trading_state
+from lacopro.laco_chatbot.agent import LacoAgent
+from lacopro.laco_chatbot.session_manager import SessionManager
+from lacopro.laco_chatbot.message_batcher import MessageBatcher, Message
 
 logger = structlog.get_logger("telegram_commands")
 
@@ -29,7 +32,9 @@ class TelegramCommandHandler:
         portfolio_tool: Optional[Any] = None,
         scheduler_service: Optional[Any] = None,
         market_data_tool: Optional[Any] = None,
-        database: Optional[Any] = None
+        database: Optional[Any] = None,
+        laco_agent: Optional[LacoAgent] = None,
+        bot_username: Optional[str] = None,
     ):
         self.token = token
         self.chat_id = chat_id
@@ -44,6 +49,15 @@ class TelegramCommandHandler:
         self.scheduler_service = scheduler_service
         self.market_data_tool = market_data_tool
         self.database = database
+
+        # Laco聊天机器人集成
+        self.laco_agent = laco_agent
+        self.bot_username = bot_username or "laco"  # Bot的用户名，用于检测@
+        self.session_manager = SessionManager(countdown_duration=200)  # 200秒激活超时
+        self.message_batcher = MessageBatcher(
+            batch_delay=0.3,
+            callback=self._handle_message_batch
+        )
 
         # 最后处理的update_id，避免重复处理
         self.last_update_id = 0
@@ -88,6 +102,14 @@ class TelegramCommandHandler:
 
         try:
             response = await self._client.get(url, params=params, timeout=timeout + 5)
+
+            # 特殊处理409 Conflict（表示有其他getUpdates在进行中）
+            if response.status_code == 409:
+                logger.debug("telegram_commands.get_updates_conflict",
+                            message="另一个getUpdates正在进行，等待30秒")
+                await asyncio.sleep(30)  # 等待对方的长轮询超时
+                return []
+
             response.raise_for_status()
             data = response.json()
 
@@ -717,8 +739,82 @@ class TelegramCommandHandler:
 
         return None
 
+    def _is_mention(self, message: dict) -> bool:
+        """检测消息是否@了Laco。
+
+        Args:
+            message: Telegram消息对象
+
+        Returns:
+            True表示消息@了Laco
+        """
+        text = message.get("text", "")
+
+        # 检测@提及
+        entities = message.get("entities", [])
+        for entity in entities:
+            if entity.get("type") == "mention":
+                # 提取@的文本
+                offset = entity.get("offset", 0)
+                length = entity.get("length", 0)
+                mention_text = text[offset:offset + length]
+
+                # 检查是否@了Laco
+                if self.bot_username.lower() in mention_text.lower():
+                    return True
+
+        # 也支持文本包含"@laco"的情况
+        if f"@{self.bot_username.lower()}" in text.lower():
+            return True
+
+        return False
+
+    async def _handle_message_batch(self, messages: list[Message]) -> None:
+        """处理批量消息的回调函数。
+
+        Args:
+            messages: 批量消息列表
+        """
+        if not self.laco_agent:
+            logger.warning("telegram_commands.no_laco_agent")
+            return
+
+        if not messages:
+            return
+
+        chat_id = messages[0].chat_id
+
+        try:
+            # 检查是否应该回复
+            should_respond = await self.laco_agent.should_respond_to_messages(messages)
+
+            if should_respond:
+                # 处理消息并获取回复
+                responses = await self.laco_agent.handle_messages(
+                    messages=messages,
+                    telegram_send_callback=self.send_message,
+                )
+
+                # Laco决定回复（无论daemon线程是否完成），就重置倒计时
+                # 修复：原来检查responses是否为空，但daemon线程异步执行，responses永远为空
+                await self.session_manager.reset_countdown(chat_id)
+
+                logger.info(
+                    "telegram_commands.laco_responded",
+                    chat_id=chat_id,
+                    message_count=len(messages),
+                    response_count=len(responses),
+                )
+
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(
+                "telegram_commands.handle_batch_error",
+                chat_id=chat_id,
+                error=str(exc),
+            )
+
     async def poll_updates(self):
-        """轮询Telegram更新并处理命令"""
+        """轮询Telegram更新并处理命令和聊天消息"""
         logger.info("telegram_commands.polling_started")
 
         while self.running:
@@ -739,12 +835,47 @@ class TelegramCommandHandler:
                     if chat_id != self.chat_id:
                         continue
 
-                    # 处理命令
                     text = message.get("text", "")
-                    reply = await self.process_command(text)
 
-                    if reply:
-                        await self.send_message(reply)
+                    # 1. 优先处理命令
+                    if text.startswith("/"):
+                        reply = await self.process_command(text)
+                        if reply:
+                            await self.send_message(reply)
+                        continue
+
+                    # 2. 处理Laco聊天消息（如果集成了LacoAgent）
+                    if self.laco_agent:
+                        chat_id_int = int(chat_id)
+                        is_mention = self._is_mention(message)
+
+                        # 如果@了Laco，激活会话
+                        if is_mention:
+                            await self.session_manager.activate(chat_id_int)
+                            logger.info(
+                                "telegram_commands.session_activated",
+                                chat_id=chat_id_int,
+                                message_preview=text[:50],
+                            )
+
+                        # 获取会话状态
+                        session = self.session_manager.get_session(chat_id_int)
+
+                        # 在激活状态下，所有消息都加入批处理
+                        if session.state.value != "idle":
+                            # 创建Message对象
+                            user = message.get("from", {})
+                            laco_message = Message(
+                                message_id=message["message_id"],
+                                chat_id=chat_id_int,
+                                user_id=user.get("id", 0),
+                                username=user.get("username") or user.get("first_name", "User"),
+                                text=text,
+                                is_mention=is_mention,
+                            )
+
+                            # 添加到批处理器
+                            await self.message_batcher.add_message(laco_message)
 
             except Exception as e:
                 logger.exception("telegram_commands.poll_error", error=str(e))

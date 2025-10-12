@@ -291,7 +291,8 @@ class TradingTool(AsyncTool):
                 # 使用format确保不会出现科学计数法
                 # 获取LOT_SIZE的精度来确定小数位数
                 if filters:
-                    lot_size = next((f for f in filters if f["filterType"] == "LOT_SIZE"), None)
+                    # 修复：filters是字典，不是列表，直接用get获取
+                    lot_size = filters.get("LOT_SIZE")
                     if lot_size:
                         step_size = lot_size["stepSize"]
                         # 计算精度（小数位数）

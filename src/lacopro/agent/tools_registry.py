@@ -444,11 +444,13 @@ def discover_opportunity_coins(
         raise RuntimeError("MarketDataTool未初始化，无法发现机会币种")
 
     try:
-        opportunities = _run_async(_market_data_tool.discover_opportunity_coins(
+        # 修复：discover_opportunity_coins现在是同步方法，直接调用
+        # 原因：已从async改为sync以避免event loop冲突，不再需要_run_async包装
+        opportunities = _market_data_tool.discover_opportunity_coins(
             min_volatility_percent=min_volatility_percent,
             min_volume_usdt=min_volume_usdt,
             top_n=top_n
-        ))
+        )
 
         coins = []
         for ticker in opportunities:
