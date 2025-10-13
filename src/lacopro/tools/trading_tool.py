@@ -238,7 +238,9 @@ class TradingTool(AsyncTool):
 
         # 向下取整到stepSize的整数倍
         import math
-        precision = len(str(step_size).rstrip('0').split('.')[-1]) if '.' in str(step_size) else 0
+        # 修复：使用format避免科学计数法，确保精度计算正确
+        # 例如：stepSize=0.00001时，str()会返回"1e-05"导致精度计算错误
+        precision = len(f"{step_size:.10f}".rstrip('0').split('.')[-1])
         normalized = math.floor(quantity / step_size) * step_size
         normalized = round(normalized, precision)
 
@@ -295,8 +297,9 @@ class TradingTool(AsyncTool):
                     lot_size = filters.get("LOT_SIZE")
                     if lot_size:
                         step_size = lot_size["stepSize"]
-                        # 计算精度（小数位数）
-                        precision = len(str(step_size).rstrip('0').split('.')[-1]) if '.' in str(step_size) else 0
+                        # 修复：使用format避免科学计数法，确保精度计算正确
+                        # 例如：stepSize=0.00001时，str()会返回"1e-05"导致精度计算错误
+                        precision = len(f"{step_size:.10f}".rstrip('0').split('.')[-1])
                         # 格式化为固定精度的小数字符串
                         params["quantity"] = f"{normalized_qty:.{precision}f}"
                     else:
