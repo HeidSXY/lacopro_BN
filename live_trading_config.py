@@ -14,6 +14,7 @@ from lacopro.config.settings import get_settings
 from lacopro.memory.store import Database
 from lacopro.notifications import TelegramNotifier
 from lacopro.notifications.telegram_commands import TelegramCommandHandler
+from lacopro.laco_chatbot.agent import LacoAgent
 from lacopro.risk import MarginSafetyRule, PositionLossRule, RiskEngine
 from lacopro.services.risk_service import RiskService
 from lacopro.services.scheduler import SchedulerService
@@ -111,6 +112,12 @@ async def start_live_trading():
     scheduler.schedule_tick(1800, payload={"note": "live trading tick every 30min"})
     scheduler.start()
 
+    # 初始化Laco聊天机器人
+    laco_agent = LacoAgent(
+        settings=settings,
+        database=database
+    )
+
     # 启动Telegram命令处理器（与主服务共享EventQueue）
     telegram_handler = TelegramCommandHandler(
         token=settings.telegram_bot_token,
@@ -119,7 +126,8 @@ async def start_live_trading():
         portfolio_tool=portfolio_tool,
         scheduler_service=scheduler,
         market_data_tool=market_data_tool,  # 用于/opportunities命令
-        database=database  # 用于/history命令
+        database=database,  # 用于/history命令
+        laco_agent=laco_agent  # Laco聊天机器人
     )
 
     # 在后台启动Telegram命令处理器
