@@ -55,7 +55,6 @@ class EnhancedLLMReasoner(Reasoner):
         self.settings = settings or get_settings()
         self._client_provided = client is not None
         self._client = client or httpx.AsyncClient(timeout=timeout)
-        self.provider = provider.lower()
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.max_reasoning_rounds = max_reasoning_rounds
@@ -68,9 +67,9 @@ class EnhancedLLMReasoner(Reasoner):
         self.max_retries = max_retries  # 单个provider重试次数
         self.retry_delay = retry_delay  # 重试延迟（秒）
         self.enable_fallback = enable_fallback  # 是否启用provider切换
-        
-        # 配置主LLM提供商
-        self._configure_provider(self.provider, model)
+
+        # 配置主LLM提供商（self.provider会在_configure_provider中被设置）
+        self._configure_provider(provider, model)
 
         # 配置备用provider（用于fallback）
         self.fallback_provider = None
@@ -102,21 +101,38 @@ class EnhancedLLMReasoner(Reasoner):
         )
 
     def _configure_provider(self, provider: str, model: Optional[str] = None) -> None:
-        """配置指定的LLM提供商。"""
-        provider = provider.lower()
+        """配置指定的LLM提供商（支持ModelManager动态模型）。"""
+        # 优先使用ModelManager的当前模型配置
+        current_model_config = self.model_manager.get_current_model()
+        model_provider = current_model_config["provider"]
+        model_name = current_model_config["name"]
+
+        logger.info(
+            "llm_reasoner.using_model_manager",
+            model_key=current_model_config["key"],
+            model_name=model_name,
+            provider=model_provider,
+            requested_provider=provider
+        )
+
+        # 使用ModelManager指定的provider（覆盖传入的provider参数）
+        provider = model_provider.lower()
 
         if provider == "yunwu":
             self.api_base = self.settings.yunwu_api_base
             self.api_key = self.settings.yunwu_api_key
-            self.model = model or self.settings.yunwu_primary_model
+            self.model = model_name  # 使用ModelManager的模型名
             self.endpoint = f"{self.api_base}/v1/chat/completions"
         elif provider == "doubao":
             self.api_base = self.settings.doubao_api_base
             self.api_key = self.settings.doubao_api_key
-            self.model = model or self.settings.doubao_default_model
+            self.model = model_name  # 使用ModelManager的模型名
             self.endpoint = f"{self.api_base}/chat/completions"
         else:
             raise ValueError(f"不支持的LLM提供商: {provider}")
+
+        # 设置当前provider（用于fallback逻辑）
+        self.provider = provider
 
     def _get_provider_config(self, provider: str) -> Dict[str, str]:
         """获取provider配置（支持动态模型切换）。"""
@@ -160,13 +176,25 @@ class EnhancedLLMReasoner(Reasoner):
         )
         
         # 开始新的对话
+        initial_context = {
+            "market_context": self._extract_market_context(observation),
+            "portfolio_context": self._extract_portfolio_context(observation),
+            "risk_context": self._extract_risk_context(observation)
+        }
+
+        # 如果是重试，添加失败历史信息
+        if observation.metadata.get("previous_failures"):
+            initial_context["previous_failures"] = observation.metadata["previous_failures"]
+            initial_context["retry_attempt"] = observation.metadata.get("retry_attempt", 1)
+            logger.info(
+                "enhanced_llm_reasoner.retry_with_failures",
+                failures_count=len(observation.metadata["previous_failures"]),
+                retry_attempt=observation.metadata.get("retry_attempt", 1)
+            )
+
         conversation_id = self.conversation_manager.start_conversation(
             user_intent="投资决策分析",
-            initial_context={
-                "market_context": self._extract_market_context(observation),
-                "portfolio_context": self._extract_portfolio_context(observation),
-                "risk_context": self._extract_risk_context(observation)
-            }
+            initial_context=initial_context
         )
         
         try:

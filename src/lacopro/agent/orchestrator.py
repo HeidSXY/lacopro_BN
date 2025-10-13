@@ -527,107 +527,195 @@ class Orchestrator:
         except Exception as exc:  # noqa: BLE001
             logger.exception("decision.notification_failed", error=str(exc))
 
-    async def _run_pipeline(self, event: AgentEvent) -> None:
+    async def _run_pipeline(self, event: AgentEvent, max_retries: int = 2) -> None:
+        """执行决策-交易流程，支持智能重试机制。
+
+        Args:
+            event: 触发事件
+            max_retries: 最大重试次数（默认2次，总共3次尝试）
+        """
         if not self._context_builder or not self._reasoner:
             logger.warning("pipeline.unavailable")
             return
 
-        observation = await self._context_builder.build(event)
-        plan_result: ReasonerResult = await self._reasoner.plan(observation)
+        # 用于记录失败历史，供AI参考
+        failure_history = []
 
-        for note in plan_result.notes:
-            logger.info("reasoner.note", note=note)
+        # 重试循环
+        for attempt in range(max_retries + 1):
+            is_retry = attempt > 0
 
-        plan = plan_result.plan
-        if not plan:
-            logger.warning("reasoner.no_plan_generated")
-            return
-
-        # 记录决策详情（包括HOLD）
-        has_trades = bool(plan.trades)
-        action_type = "TRADE" if has_trades else "HOLD"
-
-        logger.info(
-            "reasoner.decision",
-            action_type=action_type,
-            summary=plan.summary,
-            trades_count=len(plan.trades),
-            metadata=plan.metadata,
-        )
-
-        # 始终记录到数据库（包括HOLD决策）
-        if self._database:
-            try:
-                await self._database.log_trading_plan(
-                    summary=plan.summary,
-                    plan=plan.to_dict(),
-                    source_event_id=event.event_id,
+            if is_retry:
+                logger.info(
+                    "pipeline.retry_attempt",
+                    attempt=attempt + 1,
+                    max_attempts=max_retries + 1,
+                    previous_failures=len(failure_history)
                 )
-                logger.info("plan.persisted", action_type=action_type)
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("plan.persist_failed", error=str(exc))
 
-        # 记录决策到记忆系统
-        await self._record_decision_to_memory(plan, observation)
+            # 构建observation（重试时包含失败历史）
+            observation = await self._context_builder.build(event)
 
-        # 如果没有实际交易，发送决策通知后流程结束
-        if not has_trades:
-            await self._send_decision_notification(plan, observation)
-            logger.info("reasoner.no_trades_to_execute")
-            return
-
-        # 以下是交易执行逻辑
-        if plan.preconditions and not self._check_preconditions(plan, observation):
-            self._mark_step(plan, "validate_preconditions", status="blocked", result="precondition_failed")
-            logger.warning("plan.preconditions_failed")
-            return
-        if plan.preconditions:
-            self._mark_step(plan, "validate_preconditions", status="satisfied")
-
-        logger.info(
-            "reasoner.plan.executing",
-            summary=plan.summary,
-            steps=len(plan.steps),
-        )
-
-        if not self._trading_tool:
-            logger.warning("pipeline.no_trading_tool")
-            return
-
-        # 存储交易执行结果
-        trade_results = []
-
-        for request in plan.trades:
-            try:
-                result: TradingResult = await self._trading_tool.place_order(request)
-                trade_results.append((request, result))
-            except Exception as exc:  # noqa: BLE001
-                logger.exception(
-                    "trading.execution_failed",
-                    symbol=request.symbol,
-                    error=str(exc),
+            # 如果是重试，将失败信息添加到observation的metadata
+            if is_retry and failure_history:
+                observation.metadata["previous_failures"] = failure_history
+                observation.metadata["retry_attempt"] = attempt + 1
+                logger.info(
+                    "pipeline.retry_context_added",
+                    failures_count=len(failure_history)
                 )
-                self._mark_step(plan, "submit_order", status="failed", result=str(exc))
-                # 记录失败的交易
-                trade_results.append((request, None))
-                continue
 
-            self._mark_step(
-                plan,
-                "submit_order",
-                status="completed",
-                result=result.order_id or "dry-run",
-            )
+            # AI决策
+            plan_result: ReasonerResult = await self._reasoner.plan(observation)
+
+            for note in plan_result.notes:
+                logger.info("reasoner.note", note=note)
+
+            plan = plan_result.plan
+            if not plan:
+                logger.warning("reasoner.no_plan_generated")
+                return
+
+            # 记录决策详情（包括HOLD）
+            has_trades = bool(plan.trades)
+            action_type = "TRADE" if has_trades else "HOLD"
 
             logger.info(
-                "trading.order_result",
-                symbol=request.symbol,
-                side=request.side.value,
-                quantity=request.quantity,
-                mode=self._trading_tool.mode.value,
-                order_id=result.order_id,
-                executed=result.executed,
+                "reasoner.decision",
+                action_type=action_type,
+                summary=plan.summary,
+                trades_count=len(plan.trades),
+                metadata=plan.metadata,
+                is_retry=is_retry,
             )
+
+            # 始终记录到数据库（包括HOLD决策）
+            if self._database:
+                try:
+                    await self._database.log_trading_plan(
+                        summary=plan.summary,
+                        plan=plan.to_dict(),
+                        source_event_id=event.event_id,
+                    )
+                    logger.info("plan.persisted", action_type=action_type)
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception("plan.persist_failed", error=str(exc))
+
+            # 记录决策到记忆系统
+            await self._record_decision_to_memory(plan, observation)
+
+            # 如果没有实际交易，发送决策通知后流程结束
+            if not has_trades:
+                await self._send_decision_notification(plan, observation)
+                logger.info("reasoner.no_trades_to_execute")
+                return
+
+            # 以下是交易执行逻辑
+            if plan.preconditions and not self._check_preconditions(plan, observation):
+                self._mark_step(plan, "validate_preconditions", status="blocked", result="precondition_failed")
+                logger.warning("plan.preconditions_failed")
+                return
+            if plan.preconditions:
+                self._mark_step(plan, "validate_preconditions", status="satisfied")
+
+            logger.info(
+                "reasoner.plan.executing",
+                summary=plan.summary,
+                steps=len(plan.steps),
+                is_retry=is_retry,
+            )
+
+            if not self._trading_tool:
+                logger.warning("pipeline.no_trading_tool")
+                return
+
+            # 存储交易执行结果
+            trade_results = []
+            current_failures = []
+
+            for request in plan.trades:
+                try:
+                    result: TradingResult = await self._trading_tool.place_order(request)
+                    trade_results.append((request, result))
+
+                    # 检查交易是否真正成功
+                    if not result.success or not result.executed:
+                        error_msg = result.raw_response.get("error", "Unknown error")
+                        current_failures.append({
+                            "symbol": request.symbol,
+                            "side": request.side.value,
+                            "quantity": request.quantity,
+                            "error": error_msg,
+                            "attempt": attempt + 1
+                        })
+                        logger.warning(
+                            "trading.order_failed",
+                            symbol=request.symbol,
+                            error=error_msg,
+                            attempt=attempt + 1
+                        )
+
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception(
+                        "trading.execution_failed",
+                        symbol=request.symbol,
+                        error=str(exc),
+                    )
+                    self._mark_step(plan, "submit_order", status="failed", result=str(exc))
+                    # 记录失败的交易
+                    trade_results.append((request, None))
+                    current_failures.append({
+                        "symbol": request.symbol,
+                        "side": request.side.value,
+                        "quantity": request.quantity,
+                        "error": str(exc),
+                        "attempt": attempt + 1
+                    })
+                    continue
+
+                self._mark_step(
+                    plan,
+                    "submit_order",
+                    status="completed",
+                    result=result.order_id or "dry-run",
+                )
+
+                logger.info(
+                    "trading.order_result",
+                    symbol=request.symbol,
+                    side=request.side.value,
+                    quantity=request.quantity,
+                    mode=self._trading_tool.mode.value,
+                    order_id=result.order_id,
+                    executed=result.executed,
+                )
+
+            # 如果所有交易都成功，结束重试循环
+            if not current_failures:
+                logger.info("pipeline.all_trades_successful", attempt=attempt + 1)
+                break
+
+            # 如果还有失败且还能重试，记录失败并继续
+            if current_failures and attempt < max_retries:
+                failure_history.extend(current_failures)
+                logger.info(
+                    "pipeline.will_retry",
+                    current_failures=len(current_failures),
+                    total_failures=len(failure_history),
+                    next_attempt=attempt + 2
+                )
+                # 等待一小段时间再重试，给系统一些时间更新状态
+                await asyncio.sleep(1)
+                continue
+
+            # 已达最大重试次数且仍有失败
+            if current_failures and attempt >= max_retries:
+                failure_history.extend(current_failures)
+                logger.warning(
+                    "pipeline.max_retries_reached",
+                    total_attempts=attempt + 1,
+                    total_failures=len(failure_history)
+                )
 
         # 交易执行后，获取新的账户状态并发送通知
         if self._context_builder:
