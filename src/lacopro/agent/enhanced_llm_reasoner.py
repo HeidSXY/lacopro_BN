@@ -167,12 +167,18 @@ class EnhancedLLMReasoner(Reasoner):
 
     async def plan(self, observation: Observation) -> ReasonerResult:
         """基于观测数据，使用增强LLM进行多轮推理和决策。"""
-        
+
+        # 🔄 在每次决策前，从ModelManager重新读取最新的模型配置
+        # 这样用户通过/switch_model切换模型后，立即生效
+        self._configure_provider(self.provider)
+
         logger.info(
             "enhanced_llm_reasoner.planning_started",
             event_type=observation.event.event_type.value,
             total_equity=observation.snapshot.total_equity,
-            positions_count=len(observation.snapshot.positions)
+            positions_count=len(observation.snapshot.positions),
+            current_model=self.model,
+            current_provider=self.provider
         )
         
         # 开始新的对话
@@ -388,20 +394,36 @@ class EnhancedLLMReasoner(Reasoner):
 {self._format_observation(observation)}
 
 **分析任务**：
-1. **机会币种发现**（优先级最高）：
+1. **机会币种发现**（优先级：高）：
    - 使用 discover_opportunity_coins() 工具发现高波动（>5%）、高成交量（>500万USDT）的机会币种
    - 重点关注日内波动率5-15%的USDT交易对
    - BTC和ETH仅在出现显著异常波动（>3%）时才考虑，否则优先选择其他机会币种
 
-2. 分析当前市场趋势和风险
-3. 评估投资组合状况
-4. 识别潜在的投资机会（除BTC/ETH外的高波动币种）
+2. **现有持仓审视**（优先级：同等重要）：
+   - 如果有现有持仓，使用 analyze_position_status(symbol) 工具获取每个持仓的详细状态
+   - 从多个维度评估持仓：
+     * 盈亏状况：是盈利还是亏损？幅度多大？
+     * 趋势延续：入场后趋势是否依然有效？
+     * 时间因素：持有多久了？是否符合预期？
+     * 风险暴露：当前市场波动率和技术位置
+   - **重要**：这不是要求你必须卖出，而是让你全面评估现有持仓状态
+
+3. 分析当前市场趋势和风险
+4. 识别潜在的投资机会（买入或卖出）
 5. 评估风险因素
+
+**决策理念**：
+- 买入和卖出都是正常的交易行为，没有哪个更重要
+- 有时最好的决策是继续持有（即使浮盈很高）
+- 有时最好的决策是止盈退出（即使趋势还在）
+- 你需要在每次决策时重新评估，而不是套用公式
+- 信任你的分析，勇于做出决策（包括卖出）
 
 **重要提示**：
 - 不要局限于BTC和ETH，它们波动较小，收益空间有限
 - 优先关注中小市值但成交量充足的USDT交易对
 - 建议首先调用 discover_opportunity_coins() 获取机会币种列表
+- 如有持仓，建议调用 analyze_position_status(symbol) 了解每个持仓的详细状态
 
 请以JSON格式返回你的分析结果：
 {{
@@ -410,10 +432,10 @@ class EnhancedLLMReasoner(Reasoner):
     "portfolio_health": "良好/一般/需要调整",
     "opportunities": ["机会币种1（优先）", "机会币种2", "BTC/ETH（如果波动>3%）"],
     "risks": ["风险1", "风险2"],
-    "analysis_summary": "简要分析总结（强调机会币种优势）",
+    "analysis_summary": "简要分析总结（包括现有持仓状态和新机会评估）",
     "confidence": 0.8,
     "needs_more_data": false,
-    "recommended_tools": ["discover_opportunity_coins", "其他工具"]
+    "recommended_tools": ["discover_opportunity_coins", "analyze_position_status", "其他工具"]
 }}
 
 如果需要更多数据，请设置needs_more_data为true，并在recommended_tools中列出需要的工具。
@@ -434,19 +456,43 @@ class EnhancedLLMReasoner(Reasoner):
 {json.dumps(context, ensure_ascii=False, indent=2)}
 
 **推理任务（第{round_num}轮）**：
-1. 基于已有信息，进一步分析投资策略
-2. **仓位管理和资金配置**：
-   - **工具随时可用**：所有工具（包括 calculate_position_size）在任何轮次都可以调用
-   - 如果你决定BUY，请在**本轮**直接调用 calculate_position_size() 工具获取建议仓位
+
+1. **如果考虑BUY新币种**：
+   - 调用 calculate_position_size() 获取建议仓位
    - 输入参数：symbol, total_equity, current_price, risk_level, confidence, current_positions_count
    - 严格遵守工具返回的 suggested_quantity 和 position_ratio
-   - **持仓限制**：最多同时持有3个币种，如果达到上限应选择HOLD
+   - 评估资金是否充足
+   - 评估是否需要先卖出表现不佳的持仓来释放资金
+   - **持仓限制**：最多同时持有3个币种
    - **单笔限制**：单个币种仓位不超过总权益的15%
 
-3. 评估是否需要更多信息
-4. 如果信息充足，给出具体的投资决策
+2. **如果考虑SELL现有持仓**：
+   - 调用 analyze_position_status(symbol) 获取持仓详细信息
+   - 思考以下维度（而非简单套用规则）：
+     * **盈亏维度**：当前盈亏是否达到你的预期？是否符合入场时的逻辑？
+     * **趋势维度**：入场时的趋势逻辑是否还成立？市场环境是否发生变化？
+     * **机会成本**：是否有更好的机会需要这笔资金？继续持有vs卖出换仓哪个更优？
+     * **风险回报**：继续持有的风险和潜在收益如何平衡？
+     * **时间维度**：持有时间是否合理？是否需要更多耐心或应该果断退出？
 
-**风险管理规则**：
+   - **卖出不是失败**：
+     * 止盈是保护利润，不是贪婪不足
+     * 止损是控制风险，不是认输
+     * 部分卖出是灵活策略，可以平衡风险和收益
+
+   - **你有完全自主权**：
+     * 可以在浮盈5%时卖出（如果你判断趋势反转）
+     * 可以在浮盈100%时继续持有（如果你判断趋势延续）
+     * 可以卖出50%锁定利润，保留50%继续博弈
+     * 可以在亏损时果断止损，也可以给更多时间
+
+3. **资金管理智慧**：
+   - 现金不足不是拒绝新机会的理由，可以考虑卖出表现最差的持仓
+   - 满仓不是拒绝调整的理由，可以优化持仓结构
+   - 浮盈不是必须持有的理由，也不是必须卖出的理由
+   - 每次决策都基于当前市场状况，而不是入场时的想法
+
+**风险管理参考**（非强制规则）：
 - LOW风险：10-15%仓位，置信度>0.8时使用上限
 - MEDIUM风险：5-10%仓位，置信度>0.8时使用上限
 - HIGH风险：3-5%仓位，置信度>0.8时使用上限
@@ -456,7 +502,7 @@ class EnhancedLLMReasoner(Reasoner):
 - 你有完全的自主权决定是否交易（BUY/SELL/HOLD都是有效选择）
 - 你有完全的自主权决定调用哪些工具、何时调用、调用几次
 - 如果市场没有机会或风险过高，选择HOLD是正确的策略
-- 如果你想BUY，就在本轮调用 calculate_position_size() 获取建议仓位后再决策
+- 所有工具在任何时候都可以调用，没有先决条件
 
 请以JSON格式返回推理结果：
 {{
@@ -471,7 +517,7 @@ class EnhancedLLMReasoner(Reasoner):
     "action": "BUY/SELL/HOLD",
     "symbol": "XXXUSDT",
     "quantity": 0.001,
-    "reason": "决策理由（如选择BUY需说明仓位计算依据，如选择HOLD需说明原因）",
+    "reason": "决策理由（BUY需说明仓位依据，SELL需说明退出理由，HOLD需说明为何不交易）",
     "needs_more_analysis": false
 }}
 
@@ -492,16 +538,41 @@ class EnhancedLLMReasoner(Reasoner):
 {json.dumps(context, ensure_ascii=False, indent=2)}
 
 **最终决策要求**：
-必须给出明确的投资行动，不能再推迟决策。
+必须给出明确的投资行动（BUY/SELL/HOLD），基于你的全面分析。
 
-**决策参考清单**（BUY操作建议满足）：
-1. ✓ 如想BUY，建议先调用 calculate_position_size() 计算建议仓位（工具随时可用）
-2. ✓ 当前持仓数量 < 3个币种
-3. ✓ 建议仓位比例 ≤ 15%总权益
-4. ✓ 优先选择高波动机会币种，而非BTC/ETH（除非BTC/ETH波动>3%）
-5. ✓ 置信度 ≥ 0.6（低于0.6建议HOLD）
+**决策思考清单**（非强制标准，仅供参考）：
 
-**币种选择优先级**：
+如果考虑**BUY**：
+  - 是否发现了有吸引力的机会币种？
+  - 是否有足够资金？如无，是否需要先卖出某个持仓？
+  - 新机会是否比现有持仓更优？
+  - 仓位计算是否合理？
+  - 当前持仓数量 < 3个币种？
+  - 建议仓位比例 ≤ 15%总权益？
+  - 置信度 ≥ 0.6？
+
+如果考虑**SELL**：
+  - 持仓盈亏状态如何？是否符合或偏离预期？
+  - 入场时的逻辑（趋势/波动率）是否还成立？
+  - 是否出现明显的趋势反转信号？
+  - 继续持有的风险和收益如何？
+  - 是否有更好的机会需要释放资金？
+  - 是否需要部分卖出（而非全部）来平衡风险？
+  - 持有时间是否合理？是否需要更多耐心？
+
+如果考虑**HOLD**：
+  - 市场是否缺乏明确机会？
+  - 现有持仓是否处于合理状态（既不需要止盈也不需要止损）？
+  - 是否需要更多时间观察？
+
+**决策哲学**：
+- **不要被数字绑架**：浮盈15%不意味着必须卖，浮盈100%也不意味着必须持有
+- **不要被时间绑架**：持有1天或7天都不是问题，关键是逻辑是否还成立
+- **不要被成本绑架**：入场价格已经是历史，只看当前价格和未来预期
+- **信任你的分析**：如果你判断趋势延续，即使浮盈很高也可以持有；如果你判断趋势反转，即使浮亏也应该止损
+- **灵活应对**：部分卖出是有效策略，可以在确定性和潜力之间平衡
+
+**币种选择优先级**（仅供参考）：
 1. 高优先级：日波动>5%的机会币种（discover_opportunity_coins发现）
 2. 中优先级：日波动3-5%的主流币种
 3. 低优先级：BTC/ETH（仅在波动>3%时考虑）
@@ -517,22 +588,14 @@ class EnhancedLLMReasoner(Reasoner):
     "action": "BUY/SELL/HOLD",
     "symbol": "XXXUSDT",
     "quantity": 0.001,
-    "reason": "最终决策理由（BUY需说明币种选择和仓位依据，HOLD需说明为何不交易）",
+    "reason": "基于你的全面分析的详细决策理由（如果是SELL，说明为什么现在是合适的退出时机；如果是HOLD，说明为什么不卖）",
     "risk_level": "LOW/MEDIUM/HIGH",
     "confidence": 0.8,
     "stop_loss": 48000.0,
     "take_profit": 52000.0,
     "is_final_decision": true,
-    "decision_summary": "决策总结",
-    "position_size_verified": true,
-    "position_count_checked": true,
-    "coin_selection_justified": true
+    "decision_summary": "决策总结"
 }}
-
-**决策建议**（非强制）：
-- 如果选择BTC/ETH，建议在reason中说明为什么不选机会币种
-- 如果持仓已达3个，建议action=HOLD
-- 如果想BUY，建议调用calculate_position_size()获取科学仓位建议
 """
     
     def _format_observation(self, observation: Observation) -> str:

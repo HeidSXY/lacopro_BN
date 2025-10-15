@@ -267,73 +267,78 @@ class TelegramCommandHandler:
             # 获取账户快照
             snapshot = await self.portfolio_tool.fetch_snapshot()
 
-            # 格式化余额信息 - 计算USDT等值
-            balances_info = ""
-            total_spot_value = 0.0
+            # 分类持仓：现货 vs 合约
+            spot_positions = []
+            futures_positions = []
+            spot_value = 0.0
 
-            for balance in snapshot.balances:
-                # 计算USDT等值（需要获取价格）
-                if balance.asset == "USDT":
-                    usdt_value = balance.total
-                    total_spot_value += usdt_value
-                    balances_info += f"• **{balance.asset}**: {balance.total:.4f}\n"
-                    balances_info += f"  (可用: {balance.free:.4f} | 锁定: {balance.locked:.4f})\n"
-                elif balance.total > 0.0:  # 显示所有非零余额
-                    # 尝试获取价格计算等值
-                    try:
-                        if self.market_data_tool:
-                            symbol = f"{balance.asset}USDT"
-                            ticker = await self.market_data_tool.fetch_ticker(symbol)
-                            usdt_value = balance.total * ticker.last_price
-                            total_spot_value += usdt_value
-                            balances_info += f"• **{balance.asset}**: {balance.total:.6f}\n"
-                            balances_info += f"  (≈ ${usdt_value:.2f} USDT | 可用: {balance.free:.6f})\n"
-                        else:
-                            balances_info += f"• **{balance.asset}**: {balance.total:.6f}\n"
-                            balances_info += f"  (可用: {balance.free:.6f} | 锁定: {balance.locked:.6f})\n"
-                    except:
-                        balances_info += f"• **{balance.asset}**: {balance.total:.6f}\n"
-                        balances_info += f"  (可用: {balance.free:.6f} | 锁定: {balance.locked:.6f})\n"
+            for pos in snapshot.positions:
+                if pos.raw and pos.raw.get("type") == "spot":
+                    spot_positions.append(pos)
+                    spot_value += pos.mark_price * pos.quantity
+                else:
+                    futures_positions.append(pos)
 
-            # 格式化持仓信息
-            positions_info = ""
-            if snapshot.positions:
-                for pos in snapshot.positions:
+            # 格式化现货持仓
+            spot_info = ""
+            if spot_positions:
+                for pos in spot_positions:
                     pnl_emoji = "📈" if pos.unrealized_pnl >= 0 else "📉"
                     pnl_percent = (pos.unrealized_pnl / (pos.entry_price * abs(pos.quantity))) * 100 if pos.quantity != 0 else 0
-                    positions_info += f"\n{pnl_emoji} **{pos.symbol}**\n"
-                    positions_info += f"  • 数量: {pos.quantity:.6f}\n"
-                    positions_info += f"  • 入场价: ${pos.entry_price:.4f}\n"
-                    positions_info += f"  • 当前价: ${pos.mark_price:.4f}\n"
-                    positions_info += f"  • 未实现盈亏: ${pos.unrealized_pnl:.2f} ({pnl_percent:+.2f}%)\n"
+                    position_value = pos.mark_price * pos.quantity
+                    spot_info += f"\n{pnl_emoji} **{pos.symbol.replace('USDT', '')}**\n"
+                    spot_info += f"  • 数量: {pos.quantity:.6f}\n"
+                    spot_info += f"  • 持仓价值: ${position_value:.2f}\n"
+                    spot_info += f"  • 成本: ${pos.entry_price:.4f}\n"
+                    spot_info += f"  • 现价: ${pos.mark_price:.4f}\n"
+                    spot_info += f"  • 盈亏: ${pos.unrealized_pnl:.2f} ({pnl_percent:+.2f}%)\n"
             else:
-                positions_info = "\n⚪ 当前无持仓"
+                spot_info = "\n⚪ 无持仓"
+
+            # 格式化合约持仓
+            futures_info = ""
+            if futures_positions:
+                for pos in futures_positions:
+                    pnl_emoji = "📈" if pos.unrealized_pnl >= 0 else "📉"
+                    pnl_percent = (pos.unrealized_pnl / (pos.entry_price * abs(pos.quantity))) * 100 if pos.quantity != 0 else 0
+                    position_value = pos.mark_price * abs(pos.quantity)
+                    futures_info += f"\n{pnl_emoji} **{pos.symbol}**\n"
+                    futures_info += f"  • 数量: {pos.quantity:.6f}\n"
+                    futures_info += f"  • 持仓价值: ${position_value:.2f}\n"
+                    futures_info += f"  • 成本: ${pos.entry_price:.4f}\n"
+                    futures_info += f"  • 现价: ${pos.mark_price:.4f}\n"
+                    futures_info += f"  • 盈亏: ${pos.unrealized_pnl:.2f} ({pnl_percent:+.2f}%)\n"
+                    if pos.leverage:
+                        futures_info += f"  • 杠杆: {pos.leverage}x\n"
+            else:
+                futures_info = "\n⚪ 无持仓"
 
             message = f"""💰 **账户详情**
 
 ━━━━━━━━━━━━━━━━━━━━
 📊 **总资产概览**
-✅ 总权益: ${snapshot.total_equity:.2f} USDT
-📈 未实现盈亏: ${snapshot.unrealized_pnl:.2f} USDT
+• 总权益: ${snapshot.total_equity:.2f}
+• 未实现盈亏: ${snapshot.unrealized_pnl:.2f}
 
 ━━━━━━━━━━━━━━━━━━━━
 💵 **现货账户**
-• USDT现金: ${snapshot.cash_balance:.2f}
-• 现货总值: ${total_spot_value:.2f} USDT
+• USDT余额: ${snapshot.cash_balance:.2f}
+• 持仓市值: ${spot_value:.2f}
+• 持仓数量: {len(spot_positions)}个
 
 ━━━━━━━━━━━━━━━━━━━━
 🔮 **合约账户**
-• 钱包余额: ${snapshot.margin_balance:.2f} USDT
-• 持仓数量: {len(snapshot.positions)}个
+• 钱包余额: ${snapshot.margin_balance:.2f}
+• 持仓数量: {len(futures_positions)}个
 
 ━━━━━━━━━━━━━━━━━━━━
-💎 **币种余额明细** (现货)
-{balances_info if balances_info else "⚪ 无余额"}
-━━━━━━━━━━━━━━━━━━━━
-📌 **持仓详情** (合约){positions_info}
+📈 **现货持仓** ({len(spot_positions)}个){spot_info}
 
 ━━━━━━━━━━━━━━━━━━━━
-⏰ 更新时间: {snapshot.last_updated.strftime('%Y-%m-%d %H:%M:%S')}
+📌 **合约持仓** ({len(futures_positions)}个){futures_info}
+
+━━━━━━━━━━━━━━━━━━━━
+⏰ {snapshot.last_updated.strftime('%Y-%m-%d %H:%M:%S')}
 """
             return message
 
@@ -403,8 +408,8 @@ class TelegramCommandHandler:
             return "❌ **查询失败**\n\n错误: MarketDataTool未初始化"
 
         try:
-            # 发现机会币种
-            opportunities = await self.market_data_tool.discover_opportunity_coins(
+            # 发现机会币种（同步方法，不需要await）
+            opportunities = self.market_data_tool.discover_opportunity_coins(
                 min_volatility_percent=5.0,
                 min_volume_usdt=5_000_000.0,
                 top_n=10
@@ -582,7 +587,7 @@ class TelegramCommandHandler:
 
                 result = await session.exec(
                     select(TradeLog)
-                    .order_by(TradeLog.created_at.desc())
+                    .order_by(TradeLog.executed_at.desc())
                     .limit(limit)
                 )
                 trades = list(result.all())
@@ -608,7 +613,7 @@ class TelegramCommandHandler:
                 trades_info += f"   • 数量: {trade.quantity:.6f}\n"
                 trades_info += f"   • 价格: ${trade.price:.4f}\n"
                 trades_info += f"   • 金额: ${trade.quantity * trade.price:.2f}\n"
-                trades_info += f"   • 时间: {trade.created_at.strftime('%m-%d %H:%M')}\n"
+                trades_info += f"   • 时间: {trade.executed_at.strftime('%m-%d %H:%M')}\n"
 
                 total_volume += trade.quantity * trade.price
 

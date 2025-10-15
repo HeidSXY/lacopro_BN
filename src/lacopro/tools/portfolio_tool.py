@@ -123,21 +123,51 @@ class PortfolioTool(AsyncTool):
 
         positions: List[Position] = []
         total_unrealized = 0.0
+
+        # 1. 添加合约持仓（futures positions）
         for item in position_risks:
             try:
                 quantity = float(item["positionAmt"])
                 if quantity == 0.0:
                     continue
                 entry_price = float(item["entryPrice"])
-                mark_price = float(item["markPrice"])
-                unrealized_pnl = float(item["unRealizedProfit"])
+                symbol = item.get("symbol", "")
+
+                # 获取实时市场价格（不依赖positionRisk API的markPrice）
+                mark_price = float(item["markPrice"])  # 降级方案
+                try:
+                    # 尝试获取实时价格
+                    if self._market_data_tool:
+                        ticker = await self._market_data_tool.fetch_ticker(symbol)
+                        mark_price = ticker.last_price
+                    else:
+                        # 直接调用币安API获取实时价格
+                        price_response = await self._futures_client.get(
+                            "/fapi/v1/ticker/price",
+                            params={"symbol": symbol}
+                        )
+                        price_data = price_response.json()
+                        mark_price = float(price_data.get("price", mark_price))
+
+                    logger.debug("portfolio.futures_realtime_price",
+                                symbol=symbol,
+                                api_mark_price=float(item["markPrice"]),
+                                realtime_price=mark_price)
+                except Exception as price_exc:
+                    logger.warning("portfolio.futures_price_fetch_failed",
+                                  symbol=symbol,
+                                  error=str(price_exc))
+                    # 保持使用API返回的markPrice
+
+                # 重新计算未实现盈亏（使用实时价格）
+                unrealized_pnl = (mark_price - entry_price) * quantity
                 leverage = float(item.get("leverage", 0.0)) or None
             except (KeyError, ValueError) as exc:
                 raise PortfolioError(f"Invalid futures position payload: {item}") from exc
 
             positions.append(
                 Position(
-                    symbol=item.get("symbol", ""),
+                    symbol=symbol,
                     quantity=quantity,
                     entry_price=entry_price,
                     mark_price=mark_price,
@@ -147,6 +177,72 @@ class PortfolioTool(AsyncTool):
                 )
             )
             total_unrealized += unrealized_pnl
+
+        # 2. 添加现货持仓（spot positions）
+        for balance in balances:
+            # 跳过稳定币
+            if balance.asset.upper() in {"USDT", "BUSD", "USDC", "DAI"}:
+                continue
+
+            # 只统计有余额的资产
+            if balance.total <= 0:
+                continue
+
+            symbol = f"{balance.asset.upper()}USDT"
+
+            try:
+                # 获取实时市场价格
+                mark_price = 0.0
+                if self._market_data_tool:
+                    try:
+                        ticker = await self._market_data_tool.fetch_ticker(symbol)
+                        mark_price = ticker.last_price
+                    except Exception:
+                        pass
+
+                if mark_price == 0.0:
+                    price_response = await self._spot_client.get(
+                        "/api/v3/ticker/price",
+                        params={"symbol": symbol}
+                    )
+                    price_data = price_response.json()
+                    mark_price = float(price_data.get("price", 0.0))
+
+                # 从交易历史计算真实成本价
+                entry_price = await self._calculate_cost_basis(symbol, balance.total)
+                if entry_price == 0.0:
+                    entry_price = mark_price  # 降级：无交易记录时用当前价
+
+                # 计算盈亏和持仓价值
+                position_value = mark_price * balance.total
+                unrealized_pnl = (mark_price - entry_price) * balance.total
+
+                # 过滤掉价值小于1 USDT的持仓
+                if position_value < 1.0:
+                    logger.debug("portfolio.spot_position_too_small",
+                                symbol=symbol,
+                                value=position_value)
+                    continue
+
+                positions.append(
+                    Position(
+                        symbol=symbol,
+                        quantity=balance.total,
+                        entry_price=entry_price,
+                        mark_price=mark_price,
+                        unrealized_pnl=unrealized_pnl,
+                        leverage=None,
+                        raw={"type": "spot", "balance": balance.raw},
+                    )
+                )
+                total_unrealized += unrealized_pnl
+
+            except Exception as exc:
+                logger.warning(
+                    "portfolio.spot_position_error",
+                    symbol=symbol,
+                    error=str(exc)
+                )
 
         # 先将 USDT 余额作为 cash_balance；总权益待引入估值逻辑。
         cash_balance = next(
@@ -294,6 +390,79 @@ class PortfolioTool(AsyncTool):
                 logger.warning("portfolio.market_tool_init_failed", error=str(exc))
                 return None
         return self._market_data_tool
+
+    async def _calculate_cost_basis(self, symbol: str, current_quantity: float) -> float:
+        """从交易历史计算加权平均成本价。
+
+        Args:
+            symbol: 交易对符号
+            current_quantity: 当前持仓数量
+
+        Returns:
+            加权平均成本价，如果无法计算返回0.0
+        """
+        if not self._database:
+            return 0.0
+
+        try:
+            from sqlmodel import select
+            from lacopro.memory.models import TradeLog
+
+            async with self._database.session() as session:
+                # 查询该交易对的所有买入记录（按时间正序）
+                result = await session.exec(
+                    select(TradeLog)
+                    .where(TradeLog.symbol == symbol)
+                    .where(TradeLog.side == "BUY")
+                    .order_by(TradeLog.executed_at.asc())
+                )
+                trades = result.all()
+
+                if not trades:
+                    logger.debug("portfolio.no_trade_history", symbol=symbol)
+                    return 0.0
+
+                # FIFO方法计算成本价（先进先出）
+                # 从最早的买入开始累加，直到累计数量>=当前持仓
+                total_cost = 0.0
+                accumulated_qty = 0.0
+
+                for trade in trades:
+                    if accumulated_qty >= current_quantity:
+                        break
+
+                    # 跳过无效记录（price=0是失败订单的遗留数据）
+                    if trade.price == 0.0:
+                        logger.debug("portfolio.skip_invalid_trade",
+                                    symbol=symbol,
+                                    qty=trade.quantity,
+                                    price=trade.price)
+                        continue
+
+                    # 需要从这笔交易中取用的数量
+                    qty_needed = min(trade.quantity, current_quantity - accumulated_qty)
+                    total_cost += qty_needed * trade.price
+                    accumulated_qty += qty_needed
+
+                if accumulated_qty > 0:
+                    avg_cost = total_cost / accumulated_qty
+                    logger.debug(
+                        "portfolio.cost_basis_calculated",
+                        symbol=symbol,
+                        current_qty=current_quantity,
+                        accumulated_qty=accumulated_qty,
+                        avg_cost=avg_cost,
+                        trades_used=len(trades)
+                    )
+                    return avg_cost
+                else:
+                    return 0.0
+
+        except Exception as exc:
+            logger.warning("portfolio.cost_basis_calculation_failed",
+                          symbol=symbol,
+                          error=str(exc))
+            return 0.0
 
     def calculate_position_size(
         self,

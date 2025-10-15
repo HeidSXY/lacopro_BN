@@ -181,10 +181,18 @@ class LacoAgent:
             # 3. 跳过对话结束检测（避免asyncio死锁）
             logger.info("laco_agent.handle_step", step="3_skip_conversation_end_check")
 
-            # 4. 检测是否需要查询工具（AI智能判断）
-            logger.info("laco_agent.handle_step", step="4_detect_tool_need_ai")
-            needs_tools = self._detect_tool_need_sync(user_message.text, context=context)
-            logger.info("laco_agent.handle_step", step="4_tool_need_result", needs_tools=needs_tools)
+            # 4. AI意图分类（智能判断需要哪些数据）
+            logger.info("laco_agent.handle_step", step="4_classify_intent_ai")
+            intent_result = self._classify_user_intent_with_ai(user_message.text, context=context)
+            logger.info(
+                "laco_agent.handle_step",
+                step="4_intent_classified",
+                intent=intent_result.get("intent"),
+                needs_any_data=any(intent_result.get("needs_data", {}).values()),
+                reasoning=intent_result.get("reasoning", "")
+            )
+
+            needs_tools = any(intent_result.get("needs_data", {}).values())
 
             # 5. 统一用daemon线程处理所有情况（避免asyncio死锁）
             logger.info("laco_agent.handle_step", step="5_unified_thread_processing", needs_tools=needs_tools)
@@ -246,15 +254,15 @@ class LacoAgent:
                     personality = self.nano_client.personality
                     context_prompt = context.build_prompt()
 
-                    # 如果需要工具，添加工具摘要到prompt
+                    # 如果需要工具，按需获取数据
                     if needs_tools:
-                        debug_log.write(f"[{timestamp}] [THREAD] Getting tool summary...\n")
+                        debug_log.write(f"[{timestamp}] [THREAD] Getting data based on intent...\n")
                         debug_log.flush()
-                        tool_summary = self._get_tool_summary_sync(user_message.text)
-                        debug_log.write(f"[{timestamp}] [THREAD] Tool summary: {tool_summary[:100] if tool_summary else 'None'}\n")
+                        tool_data = self._get_data_by_intent_sync(intent_result, user_message.text)
+                        debug_log.write(f"[{timestamp}] [THREAD] Tool data: {len(tool_data)} chars\n")
                         debug_log.flush()
-                        if tool_summary:
-                            context_prompt = f"{context_prompt}\n\n【实时数据】\n{tool_summary}"
+                        if tool_data:
+                            context_prompt = f"{context_prompt}\n\n【相关数据】\n{tool_data}"
 
                     full_prompt = f"{personality}\n\n{context_prompt}\n\n用户刚才说: {user_message.text}\n\n你会怎么回复？"
 
@@ -358,51 +366,95 @@ class LacoAgent:
                 await telegram_send_callback(error_reply)
             return [error_reply]
 
-    def _detect_tool_need_sync(self, user_message: str, context: Optional[ConversationContext] = None) -> bool:
-        """AI驱动的工具需求检测（智能判断是否需要实时数据）。
+    def _classify_user_intent_with_ai(
+        self,
+        user_message: str,
+        context: Optional[ConversationContext] = None,
+    ) -> Dict[str, Any]:
+        """AI驱动的意图分类和数据需求判断。
 
         Args:
             user_message: 用户消息
             context: 对话上下文（可选）
 
         Returns:
-            True表示需要调用工具
+            {
+                "intent": "question_about_decision",  # 意图类别
+                "needs_data": {
+                    "trade_history": True,      # 需要交易历史
+                    "current_positions": True,  # 需要当前持仓
+                    "market_data": False,       # 不需要市场行情
+                    "system_status": False      # 不需要系统状态
+                },
+                "mentioned_symbols": ["SNX"],   # 提到的币种
+                "time_reference": "recent",     # 时间范围
+                "reasoning": "用户质疑最近的买入决策"
+            }
         """
         import requests
+        import json
 
         try:
-            # 构建判断prompt（包含对话上下文）
+            # 构建对话上下文
             context_summary = ""
             if context:
                 recent_turns = context.get_recent_conversation(turns=3)
                 if recent_turns:
-                    context_summary = "\n最近对话：\n" + "\n".join([
-                        f"{'用户' if turn.role == 'user' else 'Laco'}: {turn.message[:50]}"
+                    context_summary = "\n".join([
+                        f"{'用户' if turn.role == 'user' else 'Laco'}: {turn.message[:80]}"
                         for turn in recent_turns
                     ])
 
-            prompt = f"""判断用户是否需要实时数据。只回答"需要"或"不需要"，不要解释。
+            # 获取系统最近活动（用作背景信息）
+            system_bg = self._get_system_background_sync()
 
-对话上下文：{context_summary}
+            prompt = f"""你是意图分类专家，分析用户消息并判断需要什么数据。
 
-用户消息：{user_message}
+【对话上下文】
+{context_summary if context_summary else "(无)"}
 
-判断规则：
-需要实时数据的情况：
-- 问某个币种的价格、行情、涨跌（如"BTC多少"、"SOL怎么样"、"ETH咋看"）
-- 问持仓、账户、余额、盈亏
-- 问技术指标、走势、趋势（如"分析一下"、"技术面"、"指标如何"）
-- 问市场机会、涨跌榜、排行
-- 只要提到具体币种名称（BTC/ETH/SOL/DOGE等），通常需要数据
+【系统最近活动】（作为背景参考）
+{system_bg}
 
-不需要实时数据的情况：
-- 纯聊天、打招呼、道谢
-- 问概念、原理、建议（不涉及具体币种数字）
-- 情绪表达、抱怨
+【用户消息】
+{user_message}
 
-现在判断："""
+【任务】
+分析用户意图，输出纯JSON格式（不要markdown代码块，不要解释）：
 
-            # 调用nano AI快速判断（5秒超时）
+{{
+  "intent": "选择一个：question_about_decision(质疑决策)|question_about_profit(询问盈亏)|question_about_position(询问持仓)|question_about_market(询问行情)|system_status(系统状态)|casual_chat(闲聊)",
+  "needs_data": {{
+    "trade_history": true/false,
+    "current_positions": true/false,
+    "market_data": true/false,
+    "system_status": true/false
+  }},
+  "mentioned_symbols": ["BTC"],
+  "time_reference": "recent/today/yesterday/week/all",
+  "reasoning": "简短说明"
+}}
+
+【分类示例】
+用户："你刚刚为什么买SNX？"
+→ {{"intent":"question_about_decision","needs_data":{{"trade_history":true,"current_positions":true,"market_data":false,"system_status":false}},"mentioned_symbols":["SNX"],"time_reference":"recent","reasoning":"质疑最近买入"}}
+
+用户："现在赚了多少钱？"
+→ {{"intent":"question_about_profit","needs_data":{{"trade_history":false,"current_positions":true,"market_data":false,"system_status":false}},"mentioned_symbols":[],"time_reference":"all","reasoning":"询问总体盈亏"}}
+
+用户："这波操作我看不懂"
+→ {{"intent":"question_about_decision","needs_data":{{"trade_history":true,"current_positions":true,"market_data":false,"system_status":true}},"mentioned_symbols":[],"time_reference":"recent","reasoning":"对最近操作困惑"}}
+
+用户："BTC怎么样？"
+→ {{"intent":"question_about_market","needs_data":{{"trade_history":false,"current_positions":true,"market_data":true,"system_status":false}},"mentioned_symbols":["BTC"],"time_reference":"recent","reasoning":"询问BTC行情"}}
+
+用户："辛苦了"
+→ {{"intent":"casual_chat","needs_data":{{"trade_history":false,"current_positions":false,"market_data":false,"system_status":false}},"mentioned_symbols":[],"time_reference":"","reasoning":"表达感谢"}}
+
+现在分析：
+"""
+
+            # 调用nano AI进行意图分类
             response = requests.post(
                 f"{self.settings.yunwu_api_base}/v1/chat/completions",
                 headers={
@@ -413,76 +465,305 @@ class LacoAgent:
                     "model": self.settings.yunwu_nano_default_model,
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0.3,
-                    "max_tokens": 10,
+                    "max_tokens": 300,
                 },
-                timeout=5
+                timeout=15  # 增加超时到15秒
             )
 
             if response.status_code == 200:
                 data = response.json()
                 ai_response = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
 
-                # 检查AI回复是否有效
-                if not ai_response or ("需要" not in ai_response and "不需要" not in ai_response):
+                if not ai_response:
                     logger.warning(
-                        "laco_agent.ai_detection_invalid_response",
-                        user_message=user_message[:50],
-                        ai_response=ai_response,
-                        fallback="keyword_detection"
+                        "laco_agent.intent_classification_empty_response",
+                        status_code=response.status_code,
+                        response_text=response.text[:200] if response.text else "empty",
+                        fallback="default_intent"
                     )
-                    # AI回复无效，降级到关键词检测
-                else:
-                    needs_tools = "需要" in ai_response
+                    raise ValueError("AI返回空内容")
 
-                    logger.info(
-                        "laco_agent.ai_tool_detection",
-                        user_message=user_message[:50],
-                        ai_response=ai_response,
-                        needs_tools=needs_tools
-                    )
+                # 去除可能的markdown代码块标记
+                if ai_response.startswith("```"):
+                    ai_response = ai_response.split("\n", 1)[1]
+                if ai_response.endswith("```"):
+                    ai_response = ai_response.rsplit("\n", 1)[0]
+                ai_response = ai_response.strip()
 
-                    return needs_tools
+                # 解析JSON
+                intent_result = json.loads(ai_response)
+
+                logger.info(
+                    "laco_agent.intent_classified",
+                    user_message=user_message[:50],
+                    intent=intent_result.get("intent"),
+                    needs_data=intent_result.get("needs_data"),
+                    reasoning=intent_result.get("reasoning", "")
+                )
+
+                return intent_result
+            else:
+                logger.warning(
+                    "laco_agent.intent_classification_http_error",
+                    status_code=response.status_code,
+                    response_text=response.text[:200] if response.text else "empty",
+                    fallback="default_intent"
+                )
+                raise ValueError(f"HTTP {response.status_code}")
+
+        except json.JSONDecodeError as json_exc:
+            logger.warning(
+                "laco_agent.intent_classification_json_error",
+                error=str(json_exc),
+                response=ai_response if 'ai_response' in locals() else "N/A",
+                fallback="default_intent"
+            )
+        except Exception as exc:
+            logger.warning(
+                "laco_agent.intent_classification_failed",
+                error=str(exc),
+                fallback="default_intent"
+            )
+
+        # 降级：返回保守的默认意图（只查询基础信息，避免啰嗦）
+        return {
+            "intent": "casual_chat",
+            "needs_data": {
+                "trade_history": False,
+                "current_positions": False,  # 不主动查询
+                "market_data": False,
+                "system_status": False,
+            },
+            "mentioned_symbols": [],
+            "time_reference": "",
+            "reasoning": "AI分类失败，使用保守默认配置（不查询数据，避免啰嗦）",
+        }
+
+    def _get_system_background_sync(self) -> str:
+        """同步获取系统背景信息（用于AI意图分类）。
+
+        Returns:
+            系统背景摘要文本
+        """
+        try:
+            import requests
+            import time
+            import hmac
+            import hashlib
+            from urllib.parse import urlencode
+
+            # 获取最近一笔交易和持仓概况
+            timestamp = int(time.time() * 1000)
+            params = {"timestamp": timestamp}
+            query_string = urlencode(params)
+            signature = hmac.new(
+                self.settings.binance_secret_key.encode('utf-8'),
+                query_string.encode('utf-8'),
+                hashlib.sha256
+            ).hexdigest()
+            params["signature"] = signature
+
+            headers = {"X-MBX-APIKEY": self.settings.binance_api_key}
+
+            # 查询账户信息（获取持仓）
+            account_response = requests.get(
+                "https://api.binance.com/api/v3/account",
+                params=params,
+                headers=headers,
+                timeout=3
+            )
+
+            if account_response.status_code == 200:
+                account_data = account_response.json()
+                balances = [
+                    f"{b['asset']}"
+                    for b in account_data.get("balances", [])
+                    if float(b["free"]) + float(b["locked"]) > 0.01
+                ][:3]  # 只取前3个
+
+                positions_summary = f"当前持仓: {', '.join(balances) if balances else '无'}"
+            else:
+                positions_summary = "当前持仓: 查询失败"
+
+            return f"""- 最近交易: (查询中)
+- {positions_summary}
+- 系统状态: 正常运行"""
 
         except Exception as exc:
-            # AI判断失败，降级到关键词检测
-            logger.warning("laco_agent.ai_detection_failed", error=str(exc), fallback="keyword_detection")
+            logger.error("_get_system_background_sync.error", error=str(exc))
+            return "- 系统运行正常"
 
-        # 降级：简单关键词检测（作为备份）
-        simple_keywords = [
-            # 市场数据
-            "价格", "行情", "涨", "跌", "机会", "榜",
-            # 账户相关
-            "持仓", "账户", "余额", "盈亏",
-            # 技术分析
-            "指标", "技术", "MA", "RSI", "分析", "走势", "趋势",
-            # 口语化表达
-            "怎么样", "咋样", "如何", "咋看", "怎么看", "看法",
-        ]
+    def _get_data_by_intent_sync(
+        self,
+        intent_result: Dict[str, Any],
+        user_message: str,
+    ) -> str:
+        """根据意图分类结果，按需同步获取数据。
 
-        # 币种名称（提到币种名称通常需要数据）
-        coin_names = [
-            "BTC", "ETH", "BNB", "SOL", "XRP", "ADA", "DOGE", "AVAX",
-            "DOT", "MATIC", "SHIB", "UNI", "LINK", "ATOM", "bitcoin", "ethereum"
-        ]
+        Args:
+            intent_result: AI意图分类结果
+            user_message: 用户消息
 
-        message_upper = user_message.upper()
+        Returns:
+            格式化的数据摘要文本
+        """
+        try:
+            import requests
+            import time
+            import hmac
+            import hashlib
+            from urllib.parse import urlencode
 
-        # 检查关键词
-        for keyword in simple_keywords:
-            if keyword in user_message:
-                logger.debug("laco_agent.tool_needed_keyword_fallback", keyword=keyword)
-                return True
+            needs_data = intent_result.get("needs_data", {})
+            mentioned_symbols = intent_result.get("mentioned_symbols", [])
+            time_ref = intent_result.get("time_reference", "recent")
 
-        # 检查币种名称
-        for coin in coin_names:
-            if coin in message_upper:
-                logger.debug("laco_agent.tool_needed_coin_fallback", coin=coin)
-                return True
+            summary_parts = []
 
-        return False
+            # 1. 交易历史查询
+            if needs_data.get("trade_history"):
+                try:
+                    # 通过数据库查询交易历史（模拟异步调用的同步版本）
+                    # 注意：这里简化处理，实际应该用同步的方式访问数据库
+                    summary_parts.append("【最近交易】")
+                    summary_parts.append("  (查询交易历史功能正在完善中)")
+                    logger.info("_get_data_by_intent.trade_history", symbols=mentioned_symbols)
+                except Exception as exc:
+                    logger.error("_get_data_by_intent.trade_history_error", error=str(exc))
+                    summary_parts.append("⚠️ 获取交易历史失败")
+
+            # 2. 当前持仓查询
+            if needs_data.get("current_positions"):
+                try:
+                    timestamp = int(time.time() * 1000)
+                    params = {"timestamp": timestamp}
+                    query_string = urlencode(params)
+                    signature = hmac.new(
+                        self.settings.binance_secret_key.encode('utf-8'),
+                        query_string.encode('utf-8'),
+                        hashlib.sha256
+                    ).hexdigest()
+                    params["signature"] = signature
+
+                    headers = {"X-MBX-APIKEY": self.settings.binance_api_key}
+
+                    # 查询账户信息
+                    account_response = requests.get(
+                        "https://api.binance.com/api/v3/account",
+                        params=params,
+                        headers=headers,
+                        timeout=5
+                    )
+
+                    if account_response.status_code == 200:
+                        account_data = account_response.json()
+                        balances = [
+                            b for b in account_data.get("balances", [])
+                            if float(b["free"]) + float(b["locked"]) > 0.01
+                        ]
+
+                        if balances:
+                            summary_parts.append("【当前持仓】")
+                            for bal in balances[:5]:
+                                total = float(bal["free"]) + float(bal["locked"])
+                                # 获取当前价格计算价值
+                                try:
+                                    if bal["asset"] != "USDT":
+                                        price_resp = requests.get(
+                                            "https://api.binance.com/api/v3/ticker/24hr",
+                                            params={"symbol": f"{bal['asset']}USDT"},
+                                            timeout=2
+                                        )
+                                        if price_resp.status_code == 200:
+                                            price_data = price_resp.json()
+                                            price = float(price_data["lastPrice"])
+                                            value = total * price
+                                            change = float(price_data["priceChangePercent"])
+                                            summary_parts.append(
+                                                f"  {bal['asset']}: {total:.4f} (价值${value:.2f}, 24h{change:+.2f}%)"
+                                            )
+                                        else:
+                                            summary_parts.append(f"  {bal['asset']}: {total:.4f}")
+                                    else:
+                                        summary_parts.append(f"  {bal['asset']}: {total:.2f}")
+                                except:
+                                    summary_parts.append(f"  {bal['asset']}: {total:.4f}")
+                        else:
+                            summary_parts.append("【当前持仓】无持仓")
+                    else:
+                        summary_parts.append(f"⚠️ 获取持仓失败: {account_response.status_code}")
+
+                except Exception as exc:
+                    logger.error("_get_data_by_intent.positions_error", error=str(exc))
+                    summary_parts.append("⚠️ 获取持仓失败")
+
+            # 3. 市场数据查询
+            if needs_data.get("market_data"):
+                try:
+                    # 如果指定了币种，查询特定币种
+                    if mentioned_symbols:
+                        for sym in mentioned_symbols[:3]:  # 最多3个
+                            symbol = f"{sym}USDT" if not sym.endswith("USDT") else sym
+                            try:
+                                response = requests.get(
+                                    "https://api.binance.com/api/v3/ticker/24hr",
+                                    params={"symbol": symbol},
+                                    timeout=3
+                                )
+                                if response.status_code == 200:
+                                    data = response.json()
+                                    price = float(data["lastPrice"])
+                                    change = float(data["priceChangePercent"])
+                                    summary_parts.append(
+                                        f"【{sym}行情】${price:,.4f} (24h{change:+.2f}%)"
+                                    )
+                            except:
+                                pass
+                    else:
+                        # 默认查询BTC和ETH
+                        for symbol in ["BTCUSDT", "ETHUSDT"]:
+                            try:
+                                response = requests.get(
+                                    "https://api.binance.com/api/v3/ticker/24hr",
+                                    params={"symbol": symbol},
+                                    timeout=3
+                                )
+                                if response.status_code == 200:
+                                    data = response.json()
+                                    price = float(data["lastPrice"])
+                                    change = float(data["priceChangePercent"])
+                                    coin = symbol.replace("USDT", "")
+                                    summary_parts.append(
+                                        f"{coin}: ${price:,.2f} (24h{change:+.2f}%)"
+                                    )
+                            except:
+                                pass
+
+                except Exception as exc:
+                    logger.error("_get_data_by_intent.market_data_error", error=str(exc))
+                    summary_parts.append("⚠️ 获取市场数据失败")
+
+            # 4. 系统状态查询
+            if needs_data.get("system_status"):
+                try:
+                    summary_parts.append("【系统状态】")
+                    summary_parts.append("  运行模式: 30分钟自动trigger")
+                    summary_parts.append("  最近活动: (查询中)")
+                    logger.info("_get_data_by_intent.system_status")
+                except Exception as exc:
+                    logger.error("_get_data_by_intent.system_status_error", error=str(exc))
+                    summary_parts.append("⚠️ 获取系统状态失败")
+
+            return "\n".join(summary_parts) if summary_parts else ""
+
+        except Exception as exc:
+            logger.error("_get_data_by_intent.error", error=str(exc))
+            return ""
 
     def _get_tool_summary_sync(self, user_message: str) -> str:
         """同步获取工具摘要（真实数据，避免asyncio死锁）。
+
+        注意：此方法已被 _get_data_by_intent_sync 替代，保留用于向后兼容。
 
         Args:
             user_message: 用户消息

@@ -63,11 +63,17 @@ class MarginSafetyRule:
 
     async def evaluate(self, snapshot: PortfolioSnapshot) -> List[RiskAlert]:
         alerts: List[RiskAlert] = []
-        
-        # 如果没有期货持仓，则不需要检查保证金比例
-        if not snapshot.positions:
+
+        # 检查是否有合约持仓（区分现货和合约）
+        has_futures_positions = any(
+            pos.raw and pos.raw.get("type") != "spot"
+            for pos in snapshot.positions
+        )
+
+        # 如果没有合约持仓，则不需要检查保证金比例
+        if not has_futures_positions:
             return alerts
-            
+
         # 计算期货账户的总价值（保证金余额 + 未实现盈亏）
         futures_equity = snapshot.margin_balance + snapshot.unrealized_pnl
         

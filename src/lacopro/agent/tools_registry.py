@@ -476,6 +476,149 @@ def discover_opportunity_coins(
         raise RuntimeError(f"发现机会币种失败: {str(e)}") from e
 
 
+@auto_register_tool(
+    name="analyze_position_status",
+    description="获取指定持仓的详细状态信息（盈亏、趋势、技术指标等），不提供买卖建议，仅供AI分析参考",
+    category="portfolio",
+    risk_level="low"
+)
+def analyze_position_status(symbol: str) -> Dict[str, Any]:
+    """分析持仓状态（纯信息，无建议）。
+
+    Args:
+        symbol: 交易对符号，如BTCUSDT
+
+    Returns:
+        包含持仓详细状态的字典（纯信息，不含建议）
+    """
+    logger.info("tool.analyze_position_status", symbol=symbol)
+
+    if not _portfolio_tool:
+        raise RuntimeError("PortfolioTool未初始化，无法分析持仓状态")
+
+    if not _market_data_tool:
+        raise RuntimeError("MarketDataTool未初始化，无法获取市场数据")
+
+    try:
+        # 1. 获取持仓快照
+        snapshot = _run_async(_portfolio_tool.fetch_snapshot())
+
+        # 2. 查找目标持仓
+        target_position = None
+        for position in snapshot.positions:
+            if position.symbol == symbol:
+                target_position = position
+                break
+
+        if not target_position:
+            return {
+                "error": f"未找到{symbol}的持仓",
+                "available_positions": [p.symbol for p in snapshot.positions]
+            }
+
+        # 3. 获取当前市场数据
+        ticker = _run_async(_market_data_tool.fetch_ticker(symbol))
+        current_price = float(ticker.last_price)
+
+        # 4. 计算盈亏
+        entry_price = target_position.entry_price
+        quantity = target_position.quantity
+        profit_loss_usdt = target_position.unrealized_pnl
+        profit_loss_percent = ((current_price - entry_price) / entry_price * 100) if entry_price > 0 else 0.0
+
+        # 5. 获取技术指标（中性数据）
+        try:
+            ma20 = _run_async(_market_data_tool.get_ma(symbol, 20))
+            ma50 = _run_async(_market_data_tool.get_ma(symbol, 50))
+            rsi = _run_async(_market_data_tool.get_rsi(symbol, 14))
+        except Exception as e:
+            logger.warning("tool.analyze_position_status.indicator_error",
+                          symbol=symbol, error=str(e))
+            ma20 = None
+            ma50 = None
+            rsi = None
+
+        # 6. 趋势判断（中性描述）
+        trend = "UNKNOWN"
+        if ma20 and ma50:
+            if ma20 > ma50:
+                if current_price > ma20:
+                    trend = "STRONG_UPTREND"
+                else:
+                    trend = "UPTREND"
+            elif ma20 < ma50:
+                if current_price < ma20:
+                    trend = "STRONG_DOWNTREND"
+                else:
+                    trend = "DOWNTREND"
+            else:
+                trend = "NEUTRAL"
+
+        # 7. 计算持有时间（从数据库查询最早买入时间）
+        holding_hours = None
+        try:
+            if _portfolio_tool._database:
+                # 查询该币种的最早买入时间
+                db = _portfolio_tool._database
+                result = _run_async(db.execute_query(
+                    "SELECT MIN(created_at) as first_buy FROM trade_logs WHERE symbol = ? AND side = 'BUY' AND price > 0",
+                    (symbol,)
+                ))
+                if result and result[0]['first_buy']:
+                    from datetime import datetime, timezone
+                    first_buy_str = result[0]['first_buy']
+                    first_buy_time = datetime.fromisoformat(first_buy_str.replace('Z', '+00:00'))
+                    holding_hours = (datetime.now(timezone.utc) - first_buy_time).total_seconds() / 3600
+        except Exception as e:
+            logger.warning("tool.analyze_position_status.holding_time_error",
+                          symbol=symbol, error=str(e))
+
+        # 8. 计算支撑阻力位（简单算法：24h高低价）
+        support_level = float(ticker.low_price)
+        resistance_level = float(ticker.high_price)
+
+        # 9. 返回纯信息（无任何"建议"字段）
+        return {
+            "symbol": symbol,
+            "quantity": quantity,
+
+            # 价格信息
+            "entry_price": entry_price,
+            "current_price": current_price,
+            "mark_price": target_position.mark_price,
+
+            # 盈亏信息
+            "profit_loss_usdt": round(profit_loss_usdt, 2),
+            "profit_loss_percent": round(profit_loss_percent, 2),
+
+            # 时间信息
+            "holding_hours": round(holding_hours, 1) if holding_hours else None,
+
+            # 市场环境（中性描述）
+            "market_trend": trend,
+            "price_change_24h_percent": float(ticker.price_change_percent),
+            "volume_24h": float(ticker.volume),
+            "high_24h": float(ticker.high_price),
+            "low_24h": float(ticker.low_price),
+
+            # 技术指标（中性数据）
+            "ma20": round(ma20, 2) if ma20 else None,
+            "ma50": round(ma50, 2) if ma50 else None,
+            "rsi": round(rsi, 2) if rsi else None,
+
+            # 技术位（中性数据）
+            "support_level": support_level,
+            "resistance_level": resistance_level,
+
+            # 说明
+            "note": "以上为持仓状态数据，不包含买卖建议，请根据这些信息自行分析决策"
+        }
+
+    except Exception as e:
+        logger.error("tool.analyze_position_status.error", symbol=symbol, error=str(e))
+        raise RuntimeError(f"分析持仓状态失败: {str(e)}") from e
+
+
 def register_all_tools():
     """注册所有工具到全局注册中心。"""
     # 工具已通过装饰器自动注册

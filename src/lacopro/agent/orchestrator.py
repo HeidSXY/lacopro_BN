@@ -398,7 +398,7 @@ class Orchestrator:
             if snapshot.positions:
                 for pos in snapshot.positions[:3]:  # 最多3个持仓
                     pnl_pct = ((pos.mark_price - pos.entry_price) / pos.entry_price * 100) if pos.entry_price > 0 else 0
-                    positions_info += f"• {pos.symbol}: {pos.position_size} @ ${pos.entry_price:.2f} ({pnl_pct:+.2f}%)\n"
+                    positions_info += f"• {pos.symbol}: {pos.quantity} @ ${pos.entry_price:.2f} ({pnl_pct:+.2f}%)\n"
             else:
                 positions_info = "• 暂无持仓\n"
 

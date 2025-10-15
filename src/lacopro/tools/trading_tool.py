@@ -147,6 +147,15 @@ class TradingTool(AsyncTool):
     ) -> None:
         if not self._database:
             return
+
+        # 只记录成功执行的订单，失败订单不记录（避免污染历史记录）
+        if not (result.success and result.executed):
+            logger.debug("trading.skip_persist_failed_order",
+                        symbol=request.symbol,
+                        success=result.success,
+                        executed=result.executed)
+            return
+
         try:
             raw_payload = {
                 "request": {
@@ -329,11 +338,38 @@ class TradingTool(AsyncTool):
             order_id = str(response_data.get("orderId", ""))
             filled_qty = float(response_data.get("executedQty", 0))
             
-            # 计算平均价格
-            if filled_qty > 0 and response_data.get("cummulativeQuoteQty"):
-                avg_price = float(response_data["cummulativeQuoteQty"]) / filled_qty
-            else:
-                avg_price = float(response_data.get("price", 0))
+            # 计算平均价格（优先级：cummulativeQuoteQty > fills加权平均 > price字段）
+            avg_price = 0.0
+            if filled_qty > 0:
+                # 方法1：使用cummulativeQuoteQty计算（最准确）
+                cumulative_quote = response_data.get("cummulativeQuoteQty")
+                if cumulative_quote and float(cumulative_quote) > 0:
+                    avg_price = float(cumulative_quote) / filled_qty
+                    logger.debug("trading.avg_price_from_cumulative", avg_price=avg_price)
+
+                # 方法2：从fills中计算加权平均价格
+                elif "fills" in response_data and response_data["fills"]:
+                    total_cost = 0.0
+                    total_qty = 0.0
+                    for fill in response_data["fills"]:
+                        fill_price = float(fill.get("price", 0))
+                        fill_qty = float(fill.get("qty", 0))
+                        total_cost += fill_price * fill_qty
+                        total_qty += fill_qty
+                    if total_qty > 0:
+                        avg_price = total_cost / total_qty
+                        logger.debug("trading.avg_price_from_fills", avg_price=avg_price, fills_count=len(response_data["fills"]))
+
+                # 方法3：降级到price字段（限价单）
+                elif response_data.get("price"):
+                    avg_price = float(response_data["price"])
+                    logger.debug("trading.avg_price_from_price_field", avg_price=avg_price)
+
+            # 如果还是0，记录警告
+            if avg_price == 0.0:
+                logger.warning("trading.avg_price_zero",
+                             filled_qty=filled_qty,
+                             response_keys=list(response_data.keys()))
             
             result = TradingResult(
                 success=True,
