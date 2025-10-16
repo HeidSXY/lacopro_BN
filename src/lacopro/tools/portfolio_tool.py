@@ -392,7 +392,7 @@ class PortfolioTool(AsyncTool):
         return self._market_data_tool
 
     async def _calculate_cost_basis(self, symbol: str, current_quantity: float) -> float:
-        """从交易历史计算加权平均成本价。
+        """从交易历史计算加权平均成本价（正确的FIFO实现）。
 
         Args:
             symbol: 交易对符号
@@ -405,15 +405,15 @@ class PortfolioTool(AsyncTool):
             return 0.0
 
         try:
+            from collections import deque
             from sqlmodel import select
             from lacopro.memory.models import TradeLog
 
             async with self._database.session() as session:
-                # 查询该交易对的所有买入记录（按时间正序）
+                # 查询该交易对的所有交易记录（买入+卖出，按时间正序）
                 result = await session.exec(
                     select(TradeLog)
                     .where(TradeLog.symbol == symbol)
-                    .where(TradeLog.side == "BUY")
                     .order_by(TradeLog.executed_at.asc())
                 )
                 trades = result.all()
@@ -422,37 +422,64 @@ class PortfolioTool(AsyncTool):
                     logger.debug("portfolio.no_trade_history", symbol=symbol)
                     return 0.0
 
-                # FIFO方法计算成本价（先进先出）
-                # 从最早的买入开始累加，直到累计数量>=当前持仓
-                total_cost = 0.0
-                accumulated_qty = 0.0
+                # FIFO库存队列：每个元素是 (quantity, price)
+                inventory = deque()
 
                 for trade in trades:
-                    if accumulated_qty >= current_quantity:
-                        break
+                    if trade.side == "BUY":
+                        # 跳过无效记录（price=0是失败订单的遗留数据）
+                        if trade.price == 0.0:
+                            logger.debug("portfolio.skip_invalid_buy",
+                                        symbol=symbol,
+                                        qty=trade.quantity,
+                                        price=trade.price)
+                            continue
 
-                    # 跳过无效记录（price=0是失败订单的遗留数据）
-                    if trade.price == 0.0:
-                        logger.debug("portfolio.skip_invalid_trade",
-                                    symbol=symbol,
-                                    qty=trade.quantity,
-                                    price=trade.price)
-                        continue
+                        # 买入：加入库存队列
+                        inventory.append((trade.quantity, trade.price))
 
-                    # 需要从这笔交易中取用的数量
-                    qty_needed = min(trade.quantity, current_quantity - accumulated_qty)
-                    total_cost += qty_needed * trade.price
-                    accumulated_qty += qty_needed
+                    elif trade.side == "SELL":
+                        # 卖出：从库存队列中FIFO消耗
+                        remaining_to_sell = trade.quantity
 
-                if accumulated_qty > 0:
-                    avg_cost = total_cost / accumulated_qty
+                        while remaining_to_sell > 0 and inventory:
+                            oldest_qty, oldest_price = inventory[0]
+
+                            if oldest_qty <= remaining_to_sell:
+                                # 完全卖出这一批
+                                inventory.popleft()
+                                remaining_to_sell -= oldest_qty
+                            else:
+                                # 部分卖出，更新剩余数量
+                                inventory[0] = (oldest_qty - remaining_to_sell, oldest_price)
+                                remaining_to_sell = 0
+
+                        if remaining_to_sell > 0:
+                            logger.warning("portfolio.sell_exceeds_inventory",
+                                          symbol=symbol,
+                                          excess_qty=remaining_to_sell)
+
+                # 计算库存的加权平均成本
+                if not inventory:
+                    logger.debug("portfolio.empty_inventory", symbol=symbol)
+                    return 0.0
+
+                total_cost = 0.0
+                total_qty = 0.0
+
+                for qty, price in inventory:
+                    total_cost += qty * price
+                    total_qty += qty
+
+                if total_qty > 0:
+                    avg_cost = total_cost / total_qty
                     logger.debug(
-                        "portfolio.cost_basis_calculated",
+                        "portfolio.fifo_cost_basis_calculated",
                         symbol=symbol,
+                        inventory_qty=total_qty,
                         current_qty=current_quantity,
-                        accumulated_qty=accumulated_qty,
                         avg_cost=avg_cost,
-                        trades_used=len(trades)
+                        inventory_batches=len(inventory)
                     )
                     return avg_cost
                 else:
