@@ -18,48 +18,66 @@ logger = structlog.get_logger("tools_registry")
 # 全局工具实例（由Orchestrator在初始化时设置）
 _portfolio_tool = None
 _market_data_tool = None
+_main_event_loop = None
 
 
-def set_tool_instances(portfolio_tool=None, market_data_tool=None):
+def set_tool_instances(portfolio_tool=None, market_data_tool=None, event_loop=None):
     """设置工具实例（由Orchestrator调用）。"""
-    global _portfolio_tool, _market_data_tool
+    global _portfolio_tool, _market_data_tool, _main_event_loop
     _portfolio_tool = portfolio_tool
     _market_data_tool = market_data_tool
+    if event_loop is not None:
+        _main_event_loop = event_loop
     logger.info("tools_instances.set",
                 has_portfolio=portfolio_tool is not None,
-                has_market_data=market_data_tool is not None)
+                has_market_data=market_data_tool is not None,
+                has_event_loop=_main_event_loop is not None)
 
 
 def _run_async(coro):
     """在同步上下文中运行异步代码。
 
-    注意：这个函数会在同步工具中被调用，但工具本身运行在异步执行器中。
-    我们需要在当前线程中同步等待协程完成，而不是创建新的事件循环。
+    注意：这个函数会在同步工具中被调用，工具运行在线程池中。
+    我们需要在主事件循环中运行协程，避免event loop绑定问题。
     """
+    import concurrent.futures
+
+    # 优先使用全局event loop（由Orchestrator设置）
+    if _main_event_loop is not None and not _main_event_loop.is_closed():
+        try:
+            future = asyncio.run_coroutine_threadsafe(coro, _main_event_loop)
+            # 等待结果（设置超时避免死锁）
+            return future.result(timeout=30)  # 30秒超时
+        except concurrent.futures.TimeoutError:
+            logger.error("async_operation_timeout", timeout=30)
+            raise RuntimeError("异步操作超时（30秒）")
+        except Exception as e:
+            logger.error("async_operation_failed", error=str(e))
+            raise RuntimeError(f"异步操作失败: {str(e)}") from e
+
+    # 备用方案：尝试获取当前运行的loop
     try:
-        # 尝试获取当前事件循环
         loop = asyncio.get_running_loop()
-        # 如果有运行中的循环，使用 nest_asyncio 允许嵌套
+        # 当前已在异步上下文中，直接返回协程（让调用者await）
+        # 但这种情况下不应该调用_run_async
+        logger.warning("_run_async_called_in_async_context")
+        # 尝试使用nest_asyncio（但可能有问题）
         import nest_asyncio
         nest_asyncio.apply()
         return loop.run_until_complete(coro)
     except RuntimeError:
-        # 没有运行中的事件循环，尝试获取当前线程的循环
-        try:
-            loop = asyncio.get_event_loop()
-            if loop.is_closed():
-                # 循环已关闭，创建新循环
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-            return loop.run_until_complete(coro)
-        except Exception:
-            # 最后的备选方案：创建临时循环
-            loop = asyncio.new_event_loop()
-            try:
-                return loop.run_until_complete(coro)
-            finally:
-                # 不要关闭循环，避免影响其他操作
-                pass
+        pass
+
+    # 最后的备选方案：创建新的event loop
+    # 警告：这可能导致httpx客户端event loop不匹配
+    logger.warning("creating_new_event_loop_for_async_operation")
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        # 清理但不关闭，避免影响其他操作
+        asyncio.set_event_loop(None)
 
 
 @auto_register_tool(
@@ -619,6 +637,110 @@ def analyze_position_status(symbol: str) -> Dict[str, Any]:
         raise RuntimeError(f"分析持仓状态失败: {str(e)}") from e
 
 
+@auto_register_tool(
+    name="analyze_trading_performance",
+    description="分析最近的交易表现，包括交易统计、币种分布、策略问题诊断、与BTC持有策略的对比。让AI自己反思策略质量。",
+    category="analysis",
+    risk_level="low"
+)
+def analyze_trading_performance(days: int = 7) -> Dict[str, Any]:
+    """分析最近的交易表现，让AI自己反思策略质量。
+
+    Args:
+        days: 分析最近多少天的交易（默认7天）
+
+    Returns:
+        {
+            "分析周期": "最近7天",
+            "交易统计": {
+                "总交易次数": 412,
+                "总手续费消耗": "18.5 USDT",
+                "扣除手续费后净盈亏": "+2.3 USDT",
+                "净收益率": "+0.5%"
+            },
+            "币种分布TOP5": {...},
+            "策略问题诊断": [
+                "⚠️ ZKCUSDT过度交易：7天内交易115次，平均32分钟一次",
+                "⚠️ 主流币交易严重不足：1.0%占比"
+            ],
+            "基准对比": {
+                "BTC持有策略": "+12.3%",
+                "当前策略": "+0.5%"
+            },
+            "AI反思建议": [...]
+        }
+    """
+    logger.info("tool.analyze_trading_performance", days=days)
+
+    if _portfolio_tool is None:
+        raise RuntimeError("Portfolio tool未初始化")
+
+    try:
+        # 调用portfolio_tool的分析方法
+        result = _run_async(_portfolio_tool.analyze_trading_performance(days))
+        logger.info("tool.analyze_trading_performance.success", days=days)
+        return result
+
+    except Exception as e:
+        logger.error("tool.analyze_trading_performance.error", days=days, error=str(e))
+        raise RuntimeError(f"交易表现分析失败: {str(e)}") from e
+
+
+@auto_register_tool(
+    name="reflect_on_recent_decisions",
+    description="回顾最近的决策，分析成功和失败的案例，识别决策模式，帮助AI自我反思和改进。",
+    category="analysis",
+    risk_level="low"
+)
+def reflect_on_recent_decisions(count: int = 10) -> Dict[str, Any]:
+    """回顾最近的决策，分析成功和失败的模式。
+
+    Args:
+        count: 回顾最近多少个决策（默认10个）
+
+    Returns:
+        {
+            "反思周期": "最近10个决策",
+            "决策分布": {
+                "成功案例": 3,
+                "失败案例": 2,
+                "持仓决策": 5,
+                "胜率": "60.0%"
+            },
+            "成功案例TOP3": [
+                {
+                    "决策": "BUY BTCUSDT",
+                    "买入价": "$65000",
+                    "卖出价": "$68000",
+                    "盈亏": "+4.6%",
+                    "持仓时长": "8.0小时",
+                    "关键因素": "长线持有，主流币"
+                }
+            ],
+            "失败案例TOP3": [...],
+            "模式识别": {
+                "高胜率持仓时长": "平均6.5小时",
+                "低胜率持仓时长": "平均0.8小时"
+            },
+            "改进建议": [...]
+        }
+    """
+    logger.info("tool.reflect_on_recent_decisions", count=count)
+
+    if _portfolio_tool is None:
+        raise RuntimeError("Portfolio tool未初始化")
+
+    try:
+        # 调用portfolio_tool的反思方法
+        result = _run_async(_portfolio_tool.reflect_on_recent_decisions(count))
+        logger.info("tool.reflect_on_recent_decisions.success", count=count)
+        return result
+
+    except Exception as e:
+        logger.error("tool.reflect_on_recent_decisions.error", count=count, error=str(e))
+        raise RuntimeError(f"决策反思失败: {str(e)}") from e
+
+
 def register_all_tools():
     """注册所有工具到全局注册中心。"""
     # 工具已通过装饰器自动注册
@@ -648,5 +770,7 @@ __all__ = [
     "evaluate_risk_level",
     "get_market_trend",
     "calculate_position_size",
-    "discover_opportunity_coins"
+    "discover_opportunity_coins",
+    "analyze_trading_performance",
+    "reflect_on_recent_decisions"
 ]
