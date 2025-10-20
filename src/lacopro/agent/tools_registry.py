@@ -137,14 +137,39 @@ def get_portfolio_summary() -> Dict[str, Any]:
     try:
         snapshot = _run_async(_portfolio_tool.fetch_snapshot())
 
-        # 提取余额信息
+        # 提取余额信息（过滤小额垃圾持仓）
         balances_dict = {}
+        MIN_VALUE_THRESHOLD = 5.0  # 最小价值阈值（USDT）
+
         for balance in snapshot.balances:
-            if balance.free > 0 or balance.locked > 0:
+            if balance.free <= 0 and balance.locked <= 0:
+                continue
+
+            # 计算价值（用于过滤）
+            if balance.asset == "USDT":
+                # USDT直接用total作为价值
+                value = balance.total
+            else:
+                # 非USDT资产，需要获取价格估算价值
+                try:
+                    if _market_data_tool:
+                        symbol = f"{balance.asset}USDT"
+                        price = _run_async(_market_data_tool.get_current_price(symbol))
+                        value = balance.total * price
+                    else:
+                        # 无法获取价格，使用数量判断（保守策略）
+                        value = 0
+                except Exception:
+                    # 获取价格失败，使用数量判断
+                    value = 0
+
+            # 只保留价值>=阈值的余额（避免垃圾数据干扰AI）
+            if value >= MIN_VALUE_THRESHOLD:
                 balances_dict[balance.asset] = {
                     "free": balance.free,
                     "locked": balance.locked,
-                    "total": balance.total
+                    "total": balance.total,
+                    "value_usdt": round(value, 2)  # 添加价值信息
                 }
 
         # 提取持仓信息
