@@ -655,8 +655,15 @@ class PortfolioTool(AsyncTool):
                 day_1_ago = now - timedelta(days=1)
                 day_3_ago = now - timedelta(days=3)
 
-                trades_last_1d = [t for t in trades if t.executed_at >= day_1_ago]
-                trades_last_3d = [t for t in trades if t.executed_at >= day_3_ago]
+                # 处理时区：确保比较的时间都有时区信息
+                def ensure_aware(dt):
+                    """确保datetime有时区信息"""
+                    if dt.tzinfo is None:
+                        return dt.replace(tzinfo=timezone.utc)
+                    return dt
+
+                trades_last_1d = [t for t in trades if ensure_aware(t.executed_at) >= day_1_ago]
+                trades_last_3d = [t for t in trades if ensure_aware(t.executed_at) >= day_3_ago]
 
                 count_1d = len(trades_last_1d)
                 count_3d = len(trades_last_3d)
