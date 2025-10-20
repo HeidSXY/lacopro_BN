@@ -686,61 +686,6 @@ def analyze_trading_performance(days: int = 7) -> Dict[str, Any]:
         raise RuntimeError(f"交易表现分析失败: {str(e)}") from e
 
 
-@auto_register_tool(
-    name="reflect_on_recent_decisions",
-    description="回顾最近的决策，分析成功和失败的案例，识别决策模式，帮助AI自我反思和改进。",
-    category="analysis",
-    risk_level="low"
-)
-def reflect_on_recent_decisions(count: int = 10) -> Dict[str, Any]:
-    """回顾最近的决策，分析成功和失败的模式。
-
-    Args:
-        count: 回顾最近多少个决策（默认10个）
-
-    Returns:
-        {
-            "反思周期": "最近10个决策",
-            "决策分布": {
-                "成功案例": 3,
-                "失败案例": 2,
-                "持仓决策": 5,
-                "胜率": "60.0%"
-            },
-            "成功案例TOP3": [
-                {
-                    "决策": "BUY BTCUSDT",
-                    "买入价": "$65000",
-                    "卖出价": "$68000",
-                    "盈亏": "+4.6%",
-                    "持仓时长": "8.0小时",
-                    "关键因素": "长线持有，主流币"
-                }
-            ],
-            "失败案例TOP3": [...],
-            "模式识别": {
-                "高胜率持仓时长": "平均6.5小时",
-                "低胜率持仓时长": "平均0.8小时"
-            },
-            "改进建议": [...]
-        }
-    """
-    logger.info("tool.reflect_on_recent_decisions", count=count)
-
-    if _portfolio_tool is None:
-        raise RuntimeError("Portfolio tool未初始化")
-
-    try:
-        # 调用portfolio_tool的反思方法
-        result = _run_async(_portfolio_tool.reflect_on_recent_decisions(count))
-        logger.info("tool.reflect_on_recent_decisions.success", count=count)
-        return result
-
-    except Exception as e:
-        logger.error("tool.reflect_on_recent_decisions.error", count=count, error=str(e))
-        raise RuntimeError(f"决策反思失败: {str(e)}") from e
-
-
 def register_all_tools():
     """注册所有工具到全局注册中心。"""
     # 工具已通过装饰器自动注册
@@ -771,6 +716,5 @@ __all__ = [
     "get_market_trend",
     "calculate_position_size",
     "discover_opportunity_coins",
-    "analyze_trading_performance",
-    "reflect_on_recent_decisions"
+    "analyze_trading_performance"
 ]
