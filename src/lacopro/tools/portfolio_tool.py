@@ -650,6 +650,65 @@ class PortfolioTool(AsyncTool):
                 total_fee_rate = 0.001  # 0.1%
                 total_fees = sum(t.quantity * t.price * total_fee_rate for t in trades)
 
+                # 2.5 分析交易频率趋势（关键：让AI看到时间维度的变化）
+                now = datetime.now(timezone.utc)
+                day_1_ago = now - timedelta(days=1)
+                day_3_ago = now - timedelta(days=3)
+
+                trades_last_1d = [t for t in trades if t.executed_at >= day_1_ago]
+                trades_last_3d = [t for t in trades if t.executed_at >= day_3_ago]
+
+                count_1d = len(trades_last_1d)
+                count_3d = len(trades_last_3d)
+                count_7d = total_trades
+
+                # 计算日均交易次数
+                avg_per_day_7d = count_7d / days
+                avg_per_day_3d = count_3d / 3 if count_3d > 0 else 0
+                avg_per_day_1d = count_1d  # 1天就是日均
+
+                # 判断趋势
+                def analyze_trend(recent: float, baseline: float) -> str:
+                    """分析趋势：recent相比baseline的变化"""
+                    if baseline == 0:
+                        return "无基准数据"
+                    ratio = recent / baseline
+                    if ratio < 0.3:
+                        return "显著下降 ✅"
+                    elif ratio < 0.7:
+                        return "明显下降 ✅"
+                    elif ratio < 1.3:
+                        return "基本稳定"
+                    elif ratio < 2.0:
+                        return "明显上升 ⚠️"
+                    else:
+                        return "显著上升 ⚠️"
+
+                trend_1d_vs_7d = analyze_trend(avg_per_day_1d, avg_per_day_7d)
+                trend_3d_vs_7d = analyze_trend(avg_per_day_3d, avg_per_day_7d)
+
+                # 综合趋势判断
+                if "显著下降" in trend_1d_vs_7d or "明显下降" in trend_1d_vs_7d:
+                    overall_trend = "交易频率显著改善，问题正在解决"
+                elif "显著上升" in trend_1d_vs_7d or "明显上升" in trend_1d_vs_7d:
+                    overall_trend = "交易频率恶化，需要警惕"
+                elif avg_per_day_1d == 0 and avg_per_day_7d > 10:
+                    overall_trend = "已完全暂停交易，可能过度矫正"
+                else:
+                    overall_trend = "交易频率基本稳定"
+
+                frequency_trend = {
+                    "最近1天交易": f"{count_1d}次",
+                    "最近3天交易": f"{count_3d}次",
+                    f"最近{days}天交易": f"{count_7d}次",
+                    "日均交易（1天）": f"{avg_per_day_1d:.1f}次/天",
+                    "日均交易（3天）": f"{avg_per_day_3d:.1f}次/天",
+                    "日均交易（7天）": f"{avg_per_day_7d:.1f}次/天",
+                    "1天趋势": trend_1d_vs_7d,
+                    "3天趋势": trend_3d_vs_7d,
+                    "综合评估": overall_trend
+                }
+
                 # 计算实际盈亏（简化版：只考虑已平仓的交易对）
                 realized_pnl = 0.0
                 symbol_positions = {}  # {symbol: [(buy_price, quantity), ...]}
@@ -810,6 +869,7 @@ class PortfolioTool(AsyncTool):
                         "扣除手续费后净盈亏": f"{net_pnl:+.2f} USDT",
                         "净收益率": f"{net_return_pct:+.2f}%"
                     },
+                    "交易频率趋势": frequency_trend,  # ← 新增：让AI看到时间维度的变化
                     "币种分布TOP5": {
                         symbol: {
                             "交易次数": stats["交易次数"],
