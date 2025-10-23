@@ -513,7 +513,8 @@ class Orchestrator:
             if position_calc:
                 suggested_usdt = position_calc.get("suggested_usdt", 0.0)
                 position_ratio = position_calc.get("position_ratio", 0.0)
-                reason = position_calc.get("reason", "")
+                reason_zh = position_calc.get("reason_zh", position_calc.get("reason", ""))  # 中文reason
+                reason_en = position_calc.get("reason_en", position_calc.get("reason", ""))  # 英文reason
                 max_reached = position_calc.get("max_positions_reached", False)
 
                 position_sizing_info_zh = "\n━━━━━━━━━━━━━━━━━━━━\n"
@@ -522,16 +523,18 @@ class Orchestrator:
                 position_sizing_info_en += "💰 **Position Sizing**\n"
 
                 if max_reached:
-                    position_sizing_info_zh += "⚠️ 已达持仓上限（3个），建议HOLD\n"
-                    position_sizing_info_en += "⚠️ Max positions reached (3), suggest HOLD\n"
+                    # max_reached时，reason_zh和reason_en已经包含了完整信息
+                    position_sizing_info_zh += f"⚠️ {reason_zh}\n"
+                    position_sizing_info_en += f"⚠️ {reason_en}\n"
                 else:
                     position_sizing_info_zh += f"• 建议投入: ${suggested_usdt:.2f} USDT\n"
                     position_sizing_info_zh += f"• 仓位比例: {position_ratio*100:.2f}%\n"
                     position_sizing_info_en += f"• Suggested Amount: ${suggested_usdt:.2f} USDT\n"
                     position_sizing_info_en += f"• Position Ratio: {position_ratio*100:.2f}%\n"
-                    if reason:
-                        position_sizing_info_zh += f"• 计算依据: {reason}\n"
-                        position_sizing_info_en += f"• Calculation Basis: {reason}\n"
+                    if reason_zh:
+                        position_sizing_info_zh += f"• 计算依据: {reason_zh}\n"
+                    if reason_en:
+                        position_sizing_info_en += f"• Calculation Basis: {reason_en}\n"
 
             # 使用Flash+Nano双模型生成双语智能摘要
             default_summary = reason[:100] + "..." if len(reason) > 100 else reason

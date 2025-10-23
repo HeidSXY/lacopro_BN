@@ -1111,7 +1111,9 @@ class EnhancedLLMReasoner(Reasoner):
                             "suggested_quantity": result.get("suggested_quantity", 0.0),
                             "position_ratio": result.get("position_ratio", 0.0),
                             "max_positions_reached": result.get("max_positions_reached", False),
-                            "reason": result.get("reason", "")
+                            "reason": result.get("reason", ""),  # 向后兼容（中文）
+                            "reason_zh": result.get("reason_zh", result.get("reason", "")),  # 中文
+                            "reason_en": result.get("reason_en", result.get("reason", ""))   # 英文
                         }
                 except (json.JSONDecodeError, AttributeError):
                     pass

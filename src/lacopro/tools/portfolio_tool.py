@@ -534,7 +534,9 @@ class PortfolioTool(AsyncTool):
                 "suggested_quantity": 0.0,
                 "position_ratio": 0.0,
                 "max_positions_reached": True,
-                "reason": f"已达到最大持仓数量{MAX_POSITIONS}，建议HOLD"
+                "reason": f"已达到最大持仓数量{MAX_POSITIONS}，建议HOLD",  # 向后兼容
+                "reason_zh": f"已达到最大持仓数量{MAX_POSITIONS}，建议HOLD",
+                "reason_en": f"Max positions reached ({MAX_POSITIONS}), suggest HOLD"
             }
 
         # 风险等级对应的仓位范围
@@ -574,19 +576,28 @@ class PortfolioTool(AsyncTool):
         suggested_usdt = total_equity * ratio
         suggested_quantity = suggested_usdt / current_price if current_price > 0 else 0.0
 
-        reason = (
+        # 生成双语reason
+        reason_zh = (
             f"风险{risk_level}+置信度{confidence:.2f}，"
             f"建议{ratio*100:.1f}%仓位"
         )
+        reason_en = (
+            f"Risk {risk_level} + Confidence {confidence:.2f}, "
+            f"suggest {ratio*100:.1f}% position"
+        )
+
         if current_positions_count > 0:
-            reason += f"（已有{current_positions_count}个持仓，降低比例）"
+            reason_zh += f"（已有{current_positions_count}个持仓，降低比例）"
+            reason_en += f" ({current_positions_count} existing position{'s' if current_positions_count > 1 else ''}, reduced ratio)"
 
         result = {
             "suggested_usdt": round(suggested_usdt, 2),
             "suggested_quantity": round(suggested_quantity, 6),
             "position_ratio": round(ratio, 4),
             "max_positions_reached": False,
-            "reason": reason
+            "reason": reason_zh,  # 保留中文reason字段（向后兼容）
+            "reason_zh": reason_zh,  # 明确的中文reason
+            "reason_en": reason_en   # 明确的英文reason
         }
 
         logger.info(
