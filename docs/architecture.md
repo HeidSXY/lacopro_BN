@@ -1,5 +1,15 @@
 # 架构记录
 
+## 2025-10-15 — A股智能分析架构（无真实交易）
+- 目标：保留事件驱动与 LLM 推理核心，输出基于 Tushare 数据的交易信号与研究洞察，不直接下单。
+- 数据层：`AshareMarketDataTool` 通过 Tushare 获取分钟/日线、涨跌停价、停牌状态、行业/北向资金等指标，采用本地缓存与交易日历。
+- 上下文：`ContextBuilder` 聚合行情、模拟组合、记忆系统，并区分盘前/盘中/盘后三大事件视图。
+- 推理层：`EnhancedLLMReasoner` 使用中文 Prompt + Function Calling 工具（限价、行业轮动、北向资金等），生成 BUY/SELL/HOLD 信号与执行条件。
+- 信号记录：`SignalRecorder` 替代真实 `TradingTool`，记录建议及生效条件，维护模拟组合，供复盘与通知。
+- 监控通知：`RiskService` 转型为信号监控（涨跌停、信号冲突、行业集中度），通过 Telegram/企业协作工具推送提示。
+- 调度：`SchedulerService` 按交易日历驱动盘前计划、盘中更新、盘后复盘，非交易日自动休眠。
+
+
 ## 2025-08-04 — 初始架构要点
 - 单体 Python 项目，事件驱动 Orchestrator 负责统一调度。
 - 工具层划分：MarketData、Research、Portfolio、Trading、Risk、Notifier、Storage。
@@ -341,3 +351,142 @@ AI决策完成
 - 实现记忆驱动的策略自适应（根据历史表现调整规则）
 - 引入向量数据库支持语义记忆检索
 - 开发决策复盘系统（对比历史相似场景）
+
+## 2025-10-23 — 双语Telegram支持 + 多群组架构
+
+### 核心升级：国际化与多群组管理
+
+**问题背景**：
+- 系统仅支持中文群组通知
+- 英文群组接收中文内容，用户体验差
+- Laco聊天机器人仅在中文群可用
+
+### 双语通知系统
+
+**【通知双语化】**
+- **豆包Flash API修复**：
+  - 修正API URL路径（移除重复的/v1）
+  - Flash模型生成准确的双语摘要（中文+英文）
+- **模板双语分离**：
+  - 所有硬编码模板分离为 `*_zh` 和 `*_en` 版本
+  - 增强AI推理详情、机会币种发现、智能仓位管理三大模块完全双语化
+- **智能路由**：
+  - 中文群组接收中文通知
+  - 英文群组接收英文通知
+  - 完全独立的消息渲染逻辑
+
+**【受影响组件】**：
+- `src/lacopro/agent/decision_summarizer.py`：Flash API URL修复
+- `src/lacopro/agent/orchestrator.py`：模板变量双语化、消息路由
+
+### 多群组架构
+
+**【Telegram命令处理器升级】**
+- **双群组支持**：
+  - `TelegramCommandHandler` 新增 `en_chat_id` 参数
+  - 语言检测方法 `_detect_language()` 基于 chat_id
+  - 消息自动路由到正确群组
+- **功能隔离**：
+  - **中文群**：完整功能（命令 + Laco聊天 + 通知）
+  - **英文群**：聊天功能 + 通知（命令被阻止）
+- **组件修改**：
+  - `src/lacopro/notifications/telegram_commands.py`：
+    - 添加 `en_chat_id` 参数和语言检测
+    - `send_message()` 支持 `chat_id` 参数覆盖
+    - 消息处理逻辑区分中英文群组
+    - 命令仅在中文群响应
+
+### Laco聊天机器人多语言支持
+
+**【Message数据结构升级】**
+- `src/lacopro/laco_chatbot/message_batcher.py`：
+  - `Message` dataclass 新增 `language: str = "zh"` 字段
+  - 基于 chat_id 自动检测消息语言
+
+**【AI Prompt多语言化】**
+- `src/lacopro/laco_chatbot/agent.py`：
+  - 提取消息语言信息 `message_language = user_message.language`
+  - 双语AI提示词：
+    - **英文群**：添加语言指令 "You are chatting with an English-speaking user. Respond in English."
+    - **中文群**：保持原有中文提示词
+  - 快速回复双语化：
+    - 英文："Let me check..."
+    - 中文："等我查一下..."
+  - 错误消息双语化：
+    - 英文："Sorry, something went wrong on my end. Please try again later."
+    - 中文："抱歉，我这边出了点问题，稍后再试吧"
+  - typing状态、最终回复均使用正确的 `target_chat_id`
+
+**【配置集成】**
+- `live_trading_config.py`：
+  - `TelegramCommandHandler` 初始化传递 `en_chat_id`
+  - 支持中英双群组同时运行
+
+### 技术实现细节
+
+**【语言检测机制】**
+```python
+def _detect_language(self, chat_id: str) -> str:
+    """根据chat_id检测语言"""
+    if chat_id == self.en_chat_id:
+        return "en"
+    return "zh"
+```
+
+**【AI Prompt双语示例】**
+```python
+# 英文群
+language_instruction = "\n\n【IMPORTANT】You are chatting with an English-speaking user. Respond in English. Keep your crypto OG personality but use English language."
+full_prompt = f"{personality}{language_instruction}\n\n{context_prompt}\n\nUser just said: {user_message.text}\n\nHow would you respond?"
+
+# 中文群
+full_prompt = f"{personality}\n\n{context_prompt}\n\n用户刚才说: {user_message.text}\n\n你会怎么回复？"
+```
+
+**【消息路由示例】**
+```python
+# telegram_commands.py
+is_zh_group = (chat_id == self.chat_id)
+is_en_group = (self.en_chat_id and chat_id == self.en_chat_id)
+
+if text.startswith("/"):
+    if is_zh_group:
+        # 中文群：支持所有命令
+        reply = await self.process_command(text)
+    else:
+        # 英文群：命令被阻止
+        logger.debug("command_blocked_in_en_group")
+```
+
+### 部署验证
+
+**【生产环境状态】**
+- ✅ 服务运行：`lacopro-trading.service` active (running)
+- ✅ 中文群组：`-4830588952` (主群组，全功能)
+- ✅ 英文群组：`-1003128926182` (Laco.ai，聊天+通知)
+- ✅ 通知双语化：完全独立的中英文消息渲染
+- ✅ Laco聊天：支持英文群自动语言切换
+
+**【测试要点】**
+- 双语AI摘要生成正常（Flash模型）
+- 硬编码模板完全双语分离
+- 英文群Laco聊天使用英文回复
+- 英文群命令被正确阻止
+- 中文群功能不受影响
+
+### 系统优势
+
+**国际化能力**：
+- ✅ 支持多语言群组同时运行
+- ✅ 语言自动检测和切换
+- ✅ 一致的用户体验（中英文）
+
+**架构可扩展性**：
+- ✅ 易于添加更多语言（只需增加chat_id映射）
+- ✅ 易于添加更多群组（重复模式）
+- ✅ 语言逻辑集中管理（便于维护）
+
+**用户体验提升**：
+- ✅ 英文用户获得完整的英文体验
+- ✅ Laco人格保持一致（只改变语言）
+- ✅ 通知信息完整且易读

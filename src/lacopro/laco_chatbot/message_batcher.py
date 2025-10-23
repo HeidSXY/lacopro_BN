@@ -22,6 +22,7 @@ class Message:
     text: str
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     is_mention: bool = False  # 是否@了Laco
+    language: str = "zh"  # 消息语言（zh=中文, en=英文）
 
 
 class MessageBatcher:

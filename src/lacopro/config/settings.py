@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # Market intelligence
     tokensinsight_api_key: str = Field(..., alias="TOKENSINSIGHT_API_KEY")
 
+    # Tushare / A-share
+    tushare_api_token: Optional[str] = Field(default=None, alias="TUSHARE_API_TOKEN")
+
     # LLM - Yunwu
     yunwu_api_base: str = Field(..., alias="YUNWU_API_BASE")
     yunwu_api_key: str = Field(..., alias="YUNWU_API_KEY")
@@ -54,7 +57,10 @@ class Settings(BaseSettings):
 
     # Notifications
     telegram_bot_token: str = Field(..., alias="TELEGRAM_BOT_TOKEN")
-    telegram_chat_id: str = Field(..., alias="TELEGRAM_CHAT_ID")
+    telegram_chat_id: str = Field(..., alias="TELEGRAM_CHAT_ID")  # 中文群组（主群组）
+
+    # Multi-language support (optional, for additional language groups)
+    telegram_en_chat_id: Optional[str] = Field(default=None, alias="TELEGRAM_EN_CHAT_ID")  # 英文群组（可选）
 
     @property
     def yunwu_models(self) -> List[str]:

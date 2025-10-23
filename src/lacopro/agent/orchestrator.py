@@ -46,6 +46,7 @@ class Orchestrator:
         reasoner: Optional[Reasoner] = None,
         trading_tool: Optional[TradingTool] = None,
         notifier: Optional[Any] = None,
+        en_notifier: Optional[Any] = None,  # 英文群组notifier（可选）
         summarizer: Optional[DecisionSummarizer] = None,
     ) -> None:
         self.queue = queue or EventQueue()
@@ -56,8 +57,15 @@ class Orchestrator:
         self._context_builder = context_builder
         self._reasoner = reasoner
         self._trading_tool = trading_tool
-        self._notifier = notifier
+        self._notifier = notifier  # 中文群组（主群组）
+        self._en_notifier = en_notifier  # 英文群组（可选）
         self._summarizer = summarizer or DecisionSummarizer()
+
+        logger.info(
+            "orchestrator.init",
+            zh_group_enabled=notifier is not None,
+            en_group_enabled=en_notifier is not None,
+        )
 
     async def start(self) -> None:
         if self._running:
@@ -264,31 +272,40 @@ class Orchestrator:
             # 构建消息
             result_emoji = "✅" if failed_count == 0 else ("⚠️" if success_count > 0 else "❌")
 
-            # 使用nano模型生成智能摘要（交易执行报告）
-            ai_summary = f"{action} {symbol}: {reason[:100]}{'...' if len(reason) > 100 else ''}"  # 默认降级方案
+            # 使用Flash+Nano双模型生成双语智能摘要（交易执行报告）
+            default_summary = f"{action} {symbol}: {reason[:100]}{'...' if len(reason) > 100 else ''}"
+            ai_summary_zh = default_summary  # 中文摘要（默认降级）
+            ai_summary_en = default_summary  # 英文摘要（默认降级）
+
             try:
-                generated_summary = await self._summarizer.generate_summary(
+                bilingual_summary = await self._summarizer.generate_summary(
                     metadata=metadata,
                     max_length=180,
                 )
-                # 如果生成的摘要不为空，使用生成的摘要
-                if generated_summary and generated_summary.strip():
-                    ai_summary = generated_summary
+                # bilingual_summary 是 {"zh": "...", "en": "..."} 格式
+                if isinstance(bilingual_summary, dict):
+                    ai_summary_zh = bilingual_summary.get("zh", default_summary).strip()
+                    ai_summary_en = bilingual_summary.get("en", default_summary).strip()
+                    if not ai_summary_zh:
+                        ai_summary_zh = default_summary
+                    if not ai_summary_en:
+                        ai_summary_en = default_summary
                 else:
                     logger.warning(
-                        "trade_execution_summary.empty_result",
+                        "trade_execution_summary.unexpected_format",
                         fallback_used=True,
-                        reason="nano model returned empty content"
+                        summary_type=type(bilingual_summary).__name__
                     )
             except Exception as exc:
                 logger.warning("trade_execution_summary.generation_failed", error=str(exc))
 
-            message = f"""
+            # 构建中文消息
+            message_zh = f"""
 {result_emoji} **交易执行报告** {result_emoji}
 
 ━━━━━━━━━━━━━━━━━━━━
 🎯 **AI决策摘要**
-{ai_summary}
+{ai_summary_zh}
 
 ━━━━━━━━━━━━━━━━━━━━
 📊 **执行结果**
@@ -308,12 +325,49 @@ class Orchestrator:
 • 时间: {after_observation.event.created_at.strftime("%Y-%m-%d %H:%M:%S")}
 """
 
-            await self._notifier.send(
-                subject=f"交易执行: {result_emoji} {action} {symbol}",
-                content=message,
-                level=NotificationLevel.INFO
-            )
-            logger.info("trade_execution_notification_sent", success=success_count, failed=failed_count)
+            # 发送到中文群组
+            if self._notifier:
+                await self._notifier.send(
+                    subject=f"交易执行: {result_emoji} {action} {symbol}",
+                    content=message_zh,
+                    level=NotificationLevel.INFO
+                )
+                logger.info("trade_execution_notification_sent.zh", success=success_count, failed=failed_count)
+
+            # 如果配置了英文群组，发送英文版本
+            if self._en_notifier:
+                # 构建英文消息
+                message_en = f"""
+{result_emoji} **Trade Execution Report** {result_emoji}
+
+━━━━━━━━━━━━━━━━━━━━
+🎯 **AI Summary**
+{ai_summary_en}
+
+━━━━━━━━━━━━━━━━━━━━
+📊 **Execution Result**
+{execution_info}
+━━━━━━━━━━━━━━━━━━━━
+💼 **Account Change**
+• Total Equity: ${before_equity:,.2f} → ${after_equity:,.2f} ({equity_change:+,.2f} USDT, {equity_change_pct:+.2f}%)
+• Available Cash: ${before_cash:,.2f} → ${after_cash:,.2f} ({cash_change:+,.2f} USDT)
+
+━━━━━━━━━━━━━━━━━━━━
+📈 **Current Market**
+{market_info}
+━━━━━━━━━━━━━━━━━━━━
+🤖 **System Info**
+• LLM: {metadata.get('llm_provider', 'unknown')}/{metadata.get('llm_model', 'unknown')}
+• Mode: {"Real" if self._trading_tool and self._trading_tool.mode.value == "real" else "Demo"}
+• Time: {after_observation.event.created_at.strftime("%Y-%m-%d %H:%M:%S")}
+"""
+
+                await self._en_notifier.send(
+                    subject=f"Trade Execution: {result_emoji} {action} {symbol}",
+                    content=message_en,
+                    level=NotificationLevel.INFO
+                )
+                logger.info("trade_execution_notification_sent.en", success=success_count, failed=failed_count)
 
         except Exception as exc:  # noqa: BLE001
             logger.exception("trade_execution_notification_failed", error=str(exc))
@@ -408,39 +462,53 @@ class Orchestrator:
             action_emoji = {"BUY": "🟢", "SELL": "🔴", "HOLD": "⏸️"}.get(action, "❓")
             action_desc = f"{action} {symbol}" if has_trades else f"{action}"
 
-            # 增强推理信息
-            enhanced_info = ""
+            # 增强推理信息（双语版本）
+            enhanced_info_zh = ""
+            enhanced_info_en = ""
             if metadata.get("enhanced_reasoning"):
                 reasoning_steps = metadata.get("reasoning_steps", 0)
                 tool_calls = metadata.get("tool_calls", 0)
-                enhanced_info = f"""
+                enhanced_info_zh = f"""
 ━━━━━━━━━━━━━━━━━━━━
 📊 **增强AI推理详情**
 • 推理轮次: {reasoning_steps} 轮
 • 工具调用: {tool_calls} 次
 • Function Calling: ✅ 启用
 """
+                enhanced_info_en = f"""
+━━━━━━━━━━━━━━━━━━━━
+📊 **Enhanced AI Reasoning**
+• Reasoning Rounds: {reasoning_steps}
+• Tool Calls: {tool_calls}
+• Function Calling: ✅ Enabled
+"""
 
-            # 机会币种发现信息
-            opportunity_info = ""
+            # 机会币种发现信息（双语版本）
+            opportunity_info_zh = ""
+            opportunity_info_en = ""
             opportunities = metadata.get("opportunity_coins", [])
             if opportunities:
                 # 只显示前3个机会币种
                 top_opportunities = opportunities[:3]
-                opportunity_info = "\n━━━━━━━━━━━━━━━━━━━━\n"
-                opportunity_info += "🎯 **机会币种发现**\n"
+                opportunity_info_zh = "\n━━━━━━━━━━━━━━━━━━━━\n"
+                opportunity_info_zh += "🎯 **机会币种发现**\n"
+                opportunity_info_en = "\n━━━━━━━━━━━━━━━━━━━━\n"
+                opportunity_info_en += "🎯 **Opportunity Coins**\n"
                 for i, opp in enumerate(top_opportunities, 1):
                     # 假设opp是字典格式: {"symbol": "BTCUSDT", "volatility": 5.5, "volume": 1000000}
                     if isinstance(opp, dict):
                         sym = opp.get("symbol", "UNKNOWN")
                         vol = opp.get("volatility", 0.0)
-                        opportunity_info += f"{i}. {sym}: 波动{vol:+.2f}%\n"
+                        opportunity_info_zh += f"{i}. {sym}: 波动{vol:+.2f}%\n"
+                        opportunity_info_en += f"{i}. {sym}: Volatility {vol:+.2f}%\n"
                     else:
                         # 如果只是字符串
-                        opportunity_info += f"{i}. {opp}\n"
+                        opportunity_info_zh += f"{i}. {opp}\n"
+                        opportunity_info_en += f"{i}. {opp}\n"
 
-            # 智能仓位管理信息
-            position_sizing_info = ""
+            # 智能仓位管理信息（双语版本）
+            position_sizing_info_zh = ""
+            position_sizing_info_en = ""
             position_calc = metadata.get("position_calculation")
             if position_calc:
                 suggested_usdt = position_calc.get("suggested_usdt", 0.0)
@@ -448,36 +516,52 @@ class Orchestrator:
                 reason = position_calc.get("reason", "")
                 max_reached = position_calc.get("max_positions_reached", False)
 
-                position_sizing_info = "\n━━━━━━━━━━━━━━━━━━━━\n"
-                position_sizing_info += "💰 **智能仓位管理**\n"
-                if max_reached:
-                    position_sizing_info += "⚠️ 已达持仓上限（3个），建议HOLD\n"
-                else:
-                    position_sizing_info += f"• 建议投入: ${suggested_usdt:.2f} USDT\n"
-                    position_sizing_info += f"• 仓位比例: {position_ratio*100:.2f}%\n"
-                    if reason:
-                        position_sizing_info += f"• 计算依据: {reason}\n"
+                position_sizing_info_zh = "\n━━━━━━━━━━━━━━━━━━━━\n"
+                position_sizing_info_zh += "💰 **智能仓位管理**\n"
+                position_sizing_info_en = "\n━━━━━━━━━━━━━━━━━━━━\n"
+                position_sizing_info_en += "💰 **Position Sizing**\n"
 
-            # 使用nano模型生成智能摘要
-            ai_summary = reason[:100] + "..." if len(reason) > 100 else reason  # 默认降级方案
+                if max_reached:
+                    position_sizing_info_zh += "⚠️ 已达持仓上限（3个），建议HOLD\n"
+                    position_sizing_info_en += "⚠️ Max positions reached (3), suggest HOLD\n"
+                else:
+                    position_sizing_info_zh += f"• 建议投入: ${suggested_usdt:.2f} USDT\n"
+                    position_sizing_info_zh += f"• 仓位比例: {position_ratio*100:.2f}%\n"
+                    position_sizing_info_en += f"• Suggested Amount: ${suggested_usdt:.2f} USDT\n"
+                    position_sizing_info_en += f"• Position Ratio: {position_ratio*100:.2f}%\n"
+                    if reason:
+                        position_sizing_info_zh += f"• 计算依据: {reason}\n"
+                        position_sizing_info_en += f"• Calculation Basis: {reason}\n"
+
+            # 使用Flash+Nano双模型生成双语智能摘要
+            default_summary = reason[:100] + "..." if len(reason) > 100 else reason
+            ai_summary_zh = default_summary  # 中文摘要（默认降级）
+            ai_summary_en = default_summary  # 英文摘要（默认降级）
+
             try:
-                generated_summary = await self._summarizer.generate_summary(
+                bilingual_summary = await self._summarizer.generate_summary(
                     metadata=metadata,
                     max_length=200,
                 )
-                # 如果生成的摘要不为空，使用生成的摘要
-                if generated_summary and generated_summary.strip():
-                    ai_summary = generated_summary
+                # bilingual_summary 是 {"zh": "...", "en": "..."} 格式
+                if isinstance(bilingual_summary, dict):
+                    ai_summary_zh = bilingual_summary.get("zh", default_summary).strip()
+                    ai_summary_en = bilingual_summary.get("en", default_summary).strip()
+                    if not ai_summary_zh:
+                        ai_summary_zh = default_summary
+                    if not ai_summary_en:
+                        ai_summary_en = default_summary
                 else:
                     logger.warning(
-                        "decision_summary.empty_result",
+                        "decision_summary.unexpected_format",
                         fallback_used=True,
-                        reason="nano model returned empty content"
+                        summary_type=type(bilingual_summary).__name__
                     )
             except Exception as exc:
                 logger.warning("decision_summary.generation_failed", error=str(exc))
 
-            message = f"""
+            # 构建中文消息
+            message_zh = f"""
 {emoji} **AI交易决策报告** {action_emoji}
 
 ━━━━━━━━━━━━━━━━━━━━
@@ -488,8 +572,8 @@ class Orchestrator:
 
 ━━━━━━━━━━━━━━━━━━━━
 💭 **AI决策摘要**
-{ai_summary}
-{enhanced_info}{opportunity_info}{position_sizing_info}
+{ai_summary_zh}
+{enhanced_info_zh}{opportunity_info_zh}{position_sizing_info_zh}
 ━━━━━━━━━━━━━━━━━━━━
 💼 **账户状态**
 • 总权益: ${equity:,.2f} USDT
@@ -511,18 +595,70 @@ class Orchestrator:
 
             # 如果有交易，添加交易详情
             if has_trades:
-                message += "\n━━━━━━━━━━━━━━━━━━━━\n"
-                message += "📝 **交易详情**\n"
+                message_zh += "\n━━━━━━━━━━━━━━━━━━━━\n"
+                message_zh += "📝 **交易详情**\n"
                 for trade in plan.trades:
                     side_emoji = "🟢" if trade.side.value == "BUY" else "🔴"
-                    message += f"{side_emoji} {trade.side.value} {trade.symbol} × {trade.quantity}\n"
+                    message_zh += f"{side_emoji} {trade.side.value} {trade.symbol} × {trade.quantity}\n"
 
-            await self._notifier.send(
-                subject=f"AI决策: {action_emoji} {action_desc}",
-                content=message,
-                level=NotificationLevel.INFO
-            )
-            logger.info("decision.notification_sent", action=action)
+            # 发送到中文群组
+            if self._notifier:
+                await self._notifier.send(
+                    subject=f"AI决策: {action_emoji} {action_desc}",
+                    content=message_zh,
+                    level=NotificationLevel.INFO
+                )
+                logger.info("decision.notification_sent.zh", action=action)
+
+            # 如果配置了英文群组，发送英文版本
+            if self._en_notifier:
+                # 构建英文消息（使用英文摘要，其他部分使用英文标签）
+                message_en = f"""
+{emoji} **AI Trading Decision Report** {action_emoji}
+
+━━━━━━━━━━━━━━━━━━━━
+🎯 **Decision**
+• Action: {action_desc}
+• Confidence: {confidence:.1%}
+• Risk Level: {risk_level}
+
+━━━━━━━━━━━━━━━━━━━━
+💭 **AI Summary**
+{ai_summary_en}
+{enhanced_info_en}{opportunity_info_en}{position_sizing_info_en}
+━━━━━━━━━━━━━━━━━━━━
+💼 **Account Status**
+• Total Equity: ${equity:,.2f} USDT
+• Available Cash: ${cash:,.2f} USDT
+• Positions: {positions_count}
+
+━━━━━━━━━━━━━━━━━━━━
+📈 **Market Snapshot**
+{market_info}
+━━━━━━━━━━━━━━━━━━━━
+📋 **Current Positions**
+{positions_info}
+━━━━━━━━━━━━━━━━━━━━
+🤖 **System Info**
+• LLM: {metadata.get('llm_provider', 'unknown')}/{metadata.get('llm_model', 'unknown')}
+• Mode: {"Real" if self._trading_tool and self._trading_tool.mode.value == "real" else "Demo"}
+• Time: {observation.event.created_at.strftime("%Y-%m-%d %H:%M:%S")}
+"""
+
+                # 如果有交易，添加交易详情（英文）
+                if has_trades:
+                    message_en += "\n━━━━━━━━━━━━━━━━━━━━\n"
+                    message_en += "📝 **Trade Details**\n"
+                    for trade in plan.trades:
+                        side_emoji = "🟢" if trade.side.value == "BUY" else "🔴"
+                        message_en += f"{side_emoji} {trade.side.value} {trade.symbol} × {trade.quantity}\n"
+
+                await self._en_notifier.send(
+                    subject=f"AI Decision: {action_emoji} {action_desc}",
+                    content=message_en,
+                    level=NotificationLevel.INFO
+                )
+                logger.info("decision.notification_sent.en", action=action)
 
         except Exception as exc:  # noqa: BLE001
             logger.exception("decision.notification_failed", error=str(exc))

@@ -459,24 +459,24 @@ def calculate_position_size(
 
 @auto_register_tool(
     name="discover_opportunity_coins",
-    description="发现高波动率、高成交量的机会币种，排除BTC/ETH（除非波动>3%）",
+    description="发现市场机会：区分涨跌、包含主流币、提供市场趋势分析（BTC/ETH/BNB/SOL作为主流币参考）",
     category="market_data",
     risk_level="low"
 )
 def discover_opportunity_coins(
-    min_volatility_percent: float = 5.0,
+    min_volatility_percent: float = 3.0,
     min_volume_usdt: float = 5_000_000.0,
-    top_n: int = 10
+    top_n: int = 15
 ) -> Dict[str, Any]:
-    """发现机会币种。
+    """发现市场机会（结构化输出：主流币、上涨机会、下跌警示、市场趋势）。
 
     Args:
-        min_volatility_percent: 最小波动率百分比（默认5%）
+        min_volatility_percent: 最小波动率百分比（默认3%，主流币1%即可）
         min_volume_usdt: 最小成交量USDT（默认500万）
-        top_n: 返回前N个币种（默认10）
+        top_n: 每类返回前N个币种（默认15）
 
     Returns:
-        包含机会币种列表的字典
+        包含主流币种、上涨机会、下跌警示、市场趋势的结构化字典
     """
     logger.info("tool.discover_opportunity_coins",
                 min_volatility=min_volatility_percent,
@@ -487,33 +487,23 @@ def discover_opportunity_coins(
         raise RuntimeError("MarketDataTool未初始化，无法发现机会币种")
 
     try:
-        # 修复：discover_opportunity_coins现在是同步方法，直接调用
-        # 原因：已从async改为sync以避免event loop冲突，不再需要_run_async包装
-        opportunities = _market_data_tool.discover_opportunity_coins(
+        # discover_opportunity_coins现在返回结构化字典，直接返回
+        result = _market_data_tool.discover_opportunity_coins(
             min_volatility_percent=min_volatility_percent,
             min_volume_usdt=min_volume_usdt,
             top_n=top_n
         )
 
-        coins = []
-        for ticker in opportunities:
-            coins.append({
-                "symbol": ticker.symbol,
-                "price": float(ticker.last_price),
-                "price_change_percent": float(ticker.price_change_percent),
-                "volume_usdt": float(ticker.volume),
-                "high_price": float(ticker.high_price),
-                "low_price": float(ticker.low_price)
-            })
+        logger.info(
+            "tool.discover_opportunity_coins.success",
+            mainstream=len(result.get("主流币种", [])),
+            rising=len(result.get("上涨机会", [])),
+            falling=len(result.get("下跌警示", [])),
+            market_trend=result.get("市场趋势", {}).get("整体趋势", "未知")
+        )
 
-        return {
-            "opportunities": coins,
-            "count": len(coins),
-            "criteria": {
-                "min_volatility_percent": min_volatility_percent,
-                "min_volume_usdt": min_volume_usdt
-            }
-        }
+        return result
+
     except Exception as e:
         logger.error("tool.discover_opportunity_coins.error", error=str(e))
         raise RuntimeError(f"发现机会币种失败: {str(e)}") from e

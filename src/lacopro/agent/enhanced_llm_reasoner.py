@@ -395,28 +395,27 @@ class EnhancedLLMReasoner(Reasoner):
 **当前情况**：
 {self._format_observation(observation)}
 
-**第一步：自我反思（强烈建议）**
-在做任何决策之前，先了解你过去的表现：
+**决策流程（每次必须按顺序执行）**：
+
+**第一步：市场机会扫描（必须执行）**
+⚠️ 无论过去是否有交易记录，每次决策前都必须主动发现市场机会：
+1. **必须调用** discover_opportunity_coins() 发现当前市场机会
+   - 不要因为"过去无交易记录"就跳过市场扫描
+   - 历史数据为空意味着这是全新开始，更需要主动发现机会
+   - 不要局限于任何特定币种（BTC/ETH/小币种都可以考虑）
+
+2. **现有持仓审视**（如有持仓）：
+   - 使用 analyze_position_status(symbol) 获取持仓详细状态
+   - 从多个维度评估：盈亏、趋势、技术指标、时间
+   - 思考：继续持有 vs 卖出调仓，哪个更优？
+
+**第二步：自我反思（强烈建议）**
+了解你过去的表现，避免重复错误：
 1. 调用 analyze_trading_performance(days=7) 查看最近的交易统计
    - 你的交易频率是否合理？
    - 手续费消耗是否过高？
    - 策略收益是否跑赢BTC持有策略？
    - 是否存在过度交易或主流币缺失问题？
-
-2. 调用 reflect_on_recent_decisions(count=10) 回顾最近的决策质量
-   - 哪些决策是成功的？关键因素是什么？
-   - 哪些决策失败了？问题出在哪里？
-   - 是否有重复的错误模式？
-
-**第二步：市场分析**
-1. **机会发现**：
-   - 使用 discover_opportunity_coins() 发现高波动、高成交量的机会
-   - 不要局限于任何特定币种（BTC/ETH/小币种都可以考虑）
-
-2. **现有持仓审视**（如有）：
-   - 使用 analyze_position_status(symbol) 获取持仓详细状态
-   - 从多个维度评估：盈亏、趋势、技术指标、时间
-   - 思考：继续持有 vs 卖出调仓，哪个更优？
 
 **自我反思维度**（每次决策前思考）：
 
@@ -459,7 +458,7 @@ class EnhancedLLMReasoner(Reasoner):
     "analysis_summary": "简要分析总结",
     "confidence": 0.8,
     "needs_more_data": false,
-    "recommended_tools": ["analyze_trading_performance", "reflect_on_recent_decisions", "discover_opportunity_coins", "analyze_position_status"]
+    "recommended_tools": ["discover_opportunity_coins", "analyze_trading_performance", "analyze_position_status"]
 }}
 
 如果需要更多数据，请设置needs_more_data为true，并在recommended_tools中列出需要的工具。

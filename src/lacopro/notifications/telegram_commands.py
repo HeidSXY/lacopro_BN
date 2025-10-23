@@ -35,9 +35,11 @@ class TelegramCommandHandler:
         database: Optional[Any] = None,
         laco_agent: Optional[LacoAgent] = None,
         bot_username: Optional[str] = None,
+        en_chat_id: Optional[str] = None,  # 英文群组ID（可选）
     ):
         self.token = token
-        self.chat_id = chat_id
+        self.chat_id = chat_id  # 中文群组（主群组）
+        self.en_chat_id = en_chat_id  # 英文群组（可选）
         self.base_url = base_url
         self._client_provided = client is not None
         self._client = client or httpx.AsyncClient(base_url=base_url, timeout=10.0)
@@ -66,10 +68,38 @@ class TelegramCommandHandler:
         self.running = False
         self.trading_state = get_trading_state()  # 全局交易状态管理器
 
-    async def send_message(self, text: str, parse_mode: str = "Markdown"):
-        """发送Telegram消息"""
+        logger.info(
+            "telegram_commands.initialized",
+            zh_group=self.chat_id,
+            en_group=self.en_chat_id or "disabled",
+            laco_enabled=laco_agent is not None
+        )
+
+    def _detect_language(self, chat_id: str) -> str:
+        """根据chat_id检测语言。
+
+        Args:
+            chat_id: 群组ID
+
+        Returns:
+            "zh" 或 "en"
+        """
+        # 简单策略：根据群组ID判断语言
+        if chat_id == self.en_chat_id:
+            return "en"
+        return "zh"
+
+    async def send_message(self, text: str, parse_mode: str = "Markdown", chat_id: Optional[str] = None):
+        """发送Telegram消息
+
+        Args:
+            text: 消息文本
+            parse_mode: 解析模式
+            chat_id: 目标群组ID（默认为中文群）
+        """
+        target_chat_id = chat_id or self.chat_id
         payload = {
-            "chat_id": self.chat_id,
+            "chat_id": target_chat_id,
             "text": text,
             "parse_mode": parse_mode
         }
@@ -788,16 +818,23 @@ class TelegramCommandHandler:
             return
 
         chat_id = messages[0].chat_id
+        chat_id_str = str(chat_id)
+        language = messages[0].language
 
         try:
+            # 创建一个wrapper函数，自动传递chat_id
+            async def send_to_group(text: str, parse_mode: str = "Markdown") -> bool:
+                """发送消息到正确的群组"""
+                return await self.send_message(text, parse_mode=parse_mode, chat_id=chat_id_str)
+
             # 检查是否应该回复
             should_respond = await self.laco_agent.should_respond_to_messages(messages)
 
             if should_respond:
-                # 处理消息并获取回复
+                # 处理消息并获取回复（传递语言信息）
                 responses = await self.laco_agent.handle_messages(
                     messages=messages,
-                    telegram_send_callback=self.send_message,
+                    telegram_send_callback=send_to_group,  # 使用wrapper函数
                 )
 
                 # Laco决定回复（无论daemon线程是否完成），就重置倒计时
@@ -807,6 +844,7 @@ class TelegramCommandHandler:
                 logger.info(
                     "telegram_commands.laco_responded",
                     chat_id=chat_id,
+                    language=language,
                     message_count=len(messages),
                     response_count=len(responses),
                 )
@@ -815,6 +853,7 @@ class TelegramCommandHandler:
             logger.exception(
                 "telegram_commands.handle_batch_error",
                 chat_id=chat_id,
+                language=language,
                 error=str(exc),
             )
 
@@ -835,18 +874,31 @@ class TelegramCommandHandler:
 
                     message = update["message"]
 
-                    # 只处理来自目标chat_id的消息
+                    # 获取chat_id并检查是否为允许的群组
                     chat_id = str(message["chat"]["id"])
-                    if chat_id != self.chat_id:
+                    is_zh_group = (chat_id == self.chat_id)
+                    is_en_group = (self.en_chat_id and chat_id == self.en_chat_id)
+
+                    # 只处理中文群或英文群的消息
+                    if not (is_zh_group or is_en_group):
                         continue
 
                     text = message.get("text", "")
 
-                    # 1. 优先处理命令
+                    # 1. 处理命令（只允许中文群使用命令）
                     if text.startswith("/"):
-                        reply = await self.process_command(text)
-                        if reply:
-                            await self.send_message(reply)
+                        if is_zh_group:
+                            # 中文群：支持所有命令
+                            reply = await self.process_command(text)
+                            if reply:
+                                await self.send_message(reply, chat_id=chat_id)
+                        else:
+                            # 英文群：不支持命令，忽略
+                            logger.debug(
+                                "telegram_commands.command_blocked_in_en_group",
+                                chat_id=chat_id,
+                                command=text.split()[0] if text else ""
+                            )
                         continue
 
                     # 2. 处理Laco聊天消息（如果集成了LacoAgent）
@@ -868,6 +920,9 @@ class TelegramCommandHandler:
 
                         # 在激活状态下，所有消息都加入批处理
                         if session.state.value != "idle":
+                            # 检测语言
+                            language = self._detect_language(chat_id)
+
                             # 创建Message对象
                             user = message.get("from", {})
                             laco_message = Message(
@@ -877,10 +932,18 @@ class TelegramCommandHandler:
                                 username=user.get("username") or user.get("first_name", "User"),
                                 text=text,
                                 is_mention=is_mention,
+                                language=language,  # 添加语言信息
                             )
 
                             # 添加到批处理器
                             await self.message_batcher.add_message(laco_message)
+
+                            logger.debug(
+                                "telegram_commands.laco_message_added",
+                                chat_id=chat_id,
+                                language=language,
+                                is_mention=is_mention
+                            )
 
             except Exception as e:
                 logger.exception("telegram_commands.poll_error", error=str(e))

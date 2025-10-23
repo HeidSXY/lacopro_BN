@@ -174,6 +174,7 @@ class LacoAgent:
                 user_messages = [messages[-1]]
 
             user_message = user_messages[-1]  # 使用最后一条
+            message_language = user_message.language  # 获取语言信息
 
             # 添加到对话历史
             context.add_user_message(user_message.text, user_message.username)
@@ -200,6 +201,10 @@ class LacoAgent:
             import threading
             import requests
 
+            # 获取聊天ID和语言
+            target_chat_id = str(chat_id)
+            lang = message_language
+
             def process_and_send():
                 import sys
                 import datetime
@@ -207,21 +212,21 @@ class LacoAgent:
                 debug_log = open("/tmp/laco_thread_debug.log", "a")
                 try:
                     timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    debug_log.write(f"[{timestamp}] [THREAD] START: {user_message.text[:50]}, needs_tools={needs_tools}\n")
+                    debug_log.write(f"[{timestamp}] [THREAD] START: {user_message.text[:50]}, needs_tools={needs_tools}, lang={lang}\n")
                     debug_log.flush()
-                    logger.info("thread.start", user_message=user_message.text[:50], needs_tools=needs_tools)
+                    logger.info("thread.start", user_message=user_message.text[:50], needs_tools=needs_tools, language=lang)
 
                     # 0. 立即发送typing状态（简单方案）
                     try:
                         typing_url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendChatAction"
                         typing_payload = {
-                            "chat_id": self.settings.telegram_chat_id,
+                            "chat_id": target_chat_id,
                             "action": "typing"
                         }
                         requests.post(typing_url, json=typing_payload, timeout=3)
-                        debug_log.write(f"[{timestamp}] [THREAD] ⌨️ Typing status sent\n")
+                        debug_log.write(f"[{timestamp}] [THREAD] ⌨️ Typing status sent to {target_chat_id}\n")
                         debug_log.flush()
-                        logger.info("thread.typing_sent")
+                        logger.info("thread.typing_sent", chat_id=target_chat_id)
                     except Exception as typing_exc:
                         debug_log.write(f"[{timestamp}] [THREAD] Typing status error: {typing_exc}\n")
                         debug_log.flush()
@@ -232,13 +237,13 @@ class LacoAgent:
                         try:
                             debug_log.write(f"[{timestamp}] [THREAD] Sending quick reply...\n")
                             debug_log.flush()
-                            quick_reply = "等我查一下..."
+                            quick_reply = "Let me check..." if lang == "en" else "等我查一下..."
                             send_url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
                             send_payload = {
-                                "chat_id": self.settings.telegram_chat_id,
+                                "chat_id": target_chat_id,
                                 "text": quick_reply,
                             }
-                            logger.info("thread.sending_quick_reply")
+                            logger.info("thread.sending_quick_reply", language=lang)
                             requests.post(send_url, json=send_payload, timeout=5)
                             debug_log.write(f"[{timestamp}] [THREAD] Quick reply sent\n")
                             debug_log.flush()
@@ -264,7 +269,12 @@ class LacoAgent:
                         if tool_data:
                             context_prompt = f"{context_prompt}\n\n【相关数据】\n{tool_data}"
 
-                    full_prompt = f"{personality}\n\n{context_prompt}\n\n用户刚才说: {user_message.text}\n\n你会怎么回复？"
+                    # 构建语言感知的prompt
+                    if lang == "en":
+                        language_instruction = "\n\n【IMPORTANT】You are chatting with an English-speaking user. Respond in English. Keep your crypto OG personality but use English language."
+                        full_prompt = f"{personality}{language_instruction}\n\n{context_prompt}\n\nUser just said: {user_message.text}\n\nHow would you respond?"
+                    else:
+                        full_prompt = f"{personality}\n\n{context_prompt}\n\n用户刚才说: {user_message.text}\n\n你会怎么回复？"
 
                     url = f"{self.settings.yunwu_api_base}/v1/chat/completions"
                     headers = {
@@ -291,16 +301,16 @@ class LacoAgent:
                     reply = first_choice.get("message", {}).get("content", "").strip()
 
                     if not reply:
-                        reply = "额...我好像卡住了，再说一次？"
+                        reply = "Hmm... seems I'm stuck, can you say that again?" if lang == "en" else "额...我好像卡住了，再说一次？"
 
                     debug_log.write(f"[{timestamp}] [THREAD] Reply generated: {len(reply)} chars\n")
                     debug_log.flush()
-                    logger.info("thread.reply_generated", reply_length=len(reply))
+                    logger.info("thread.reply_generated", reply_length=len(reply), language=lang)
 
                     # 3. 发送最终回复到Telegram
                     send_url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
                     send_payload = {
-                        "chat_id": self.settings.telegram_chat_id,
+                        "chat_id": target_chat_id,
                         "text": reply,
                         "parse_mode": "Markdown"
                     }
@@ -361,7 +371,12 @@ class LacoAgent:
                 chat_id=chat_id,
                 error=str(exc),
             )
-            error_reply = "抱歉，我这边出了点问题，稍后再试吧"
+            # 语言感知的错误消息
+            if message_language == "en":
+                error_reply = "Sorry, something went wrong on my end. Please try again later."
+            else:
+                error_reply = "抱歉，我这边出了点问题，稍后再试吧"
+
             if telegram_send_callback:
                 await telegram_send_callback(error_reply)
             return [error_reply]

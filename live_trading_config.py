@@ -47,13 +47,17 @@ async def start_live_trading():
 
     # ⚠️ 关键：将工具实例注册到tools_registry，供LLM Function Calling使用
     from lacopro.agent.tools_registry import set_tool_instances
+    # 获取当前event loop，供tools_registry在线程池中使用
+    event_loop = asyncio.get_running_loop()
     set_tool_instances(
         portfolio_tool=portfolio_tool,
-        market_data_tool=market_data_tool
+        market_data_tool=market_data_tool,
+        event_loop=event_loop  # 传递event loop引用，避免跨loop调用问题
     )
     logger.info("tools_registry.instances_set",
                 has_portfolio=True,
-                has_market_data=True)
+                has_market_data=True,
+                has_event_loop=True)
 
     # 关键：设置为REAL交易模式
     trading_tool = TradingTool(
@@ -64,11 +68,21 @@ async def start_live_trading():
     
     logger.info("trading_tool.mode", mode=trading_tool.mode.value)
     
+    # 中文群组通知器（主群组）
     notifier = TelegramNotifier(
         token=settings.telegram_bot_token,
         chat_id=settings.telegram_chat_id,
     )
-    
+
+    # 英文群组通知器（可选）
+    en_notifier = None
+    if settings.telegram_en_chat_id:
+        en_notifier = TelegramNotifier(
+            token=settings.telegram_bot_token,
+            chat_id=settings.telegram_en_chat_id,
+        )
+        logger.info("telegram_notifier.en_group_enabled", chat_id=settings.telegram_en_chat_id)
+
     risk_engine = RiskEngine(
         [
             PositionLossRule(),
@@ -105,6 +119,7 @@ async def start_live_trading():
         reasoner=reasoner,
         trading_tool=trading_tool,
         notifier=notifier,
+        en_notifier=en_notifier,  # 英文群组（可选）
     )
     
     scheduler = SchedulerService(orchestrator.queue)
@@ -122,6 +137,7 @@ async def start_live_trading():
     telegram_handler = TelegramCommandHandler(
         token=settings.telegram_bot_token,
         chat_id=settings.telegram_chat_id,
+        en_chat_id=settings.telegram_en_chat_id,  # 英文群组ID
         event_queue=queue,  # 共享EventQueue，这样/trigger可以触发交易
         portfolio_tool=portfolio_tool,
         scheduler_service=scheduler,

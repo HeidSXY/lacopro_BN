@@ -279,19 +279,19 @@ class MarketDataTool(AsyncTool):
 
     def discover_opportunity_coins(
         self,
-        min_volatility_percent: float = 5.0,
+        min_volatility_percent: float = 3.0,
         min_volume_usdt: float = 5_000_000.0,
-        top_n: int = 10,
-    ) -> List[Ticker]:
-        """发现高波动、高成交量的机会币种。
+        top_n: int = 15,
+    ) -> Dict[str, Any]:
+        """发现市场机会（区分涨跌、包含主流币）。
 
         Args:
-            min_volatility_percent: 最小波动率（绝对值），默认5%
+            min_volatility_percent: 最小波动率（上涨币种），默认3%
             min_volume_usdt: 最小24h成交量（USDT），默认500万
-            top_n: 返回TOP N币种，默认10个
+            top_n: 每类返回TOP N币种，默认15个
 
         Returns:
-            按波动率排序的机会币种列表
+            包含主流币种、上涨机会、下跌警示、市场趋势的字典
         """
 
         logger.info(
@@ -303,7 +303,6 @@ class MarketDataTool(AsyncTool):
 
         try:
             # 修复：使用同步客户端避免event loop冲突
-            # 原因：此方法从tools_registry的_run_async调用，会在不同event loop中执行
             with httpx.Client(timeout=10.0, base_url="https://api.binance.com") as sync_client:
                 # 获取所有24h ticker数据
                 response = sync_client.get(TICKER_ENDPOINT)
@@ -317,17 +316,66 @@ class MarketDataTool(AsyncTool):
                 and t['symbol'] not in ['USDCUSDT', 'FDUSDUSDT', 'TUSDUSDT']  # 排除稳定币
             ]
 
-            # 应用筛选条件
-            opportunities = []
+            # 主流币种列表（降低波动率要求）
+            mainstream_symbols = ['BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT']
+
+            # 分类收集
+            mainstream_coins = []  # 主流币
+            rising_opportunities = []  # 上涨机会
+            falling_warnings = []  # 下跌警示
+
+            # 市场统计
+            total_count = 0
+            rising_count = 0
+            falling_count = 0
+            total_change = 0.0
+
             for ticker_data in usdt_pairs:
                 try:
-                    price_change_pct = abs(float(ticker_data['priceChangePercent']))
+                    symbol = ticker_data['symbol']
+                    price_change_pct = float(ticker_data['priceChangePercent'])
                     volume_usdt = float(ticker_data['quoteVolume'])
+                    last_price = float(ticker_data['lastPrice'])
 
-                    # 条件：高波动 + 高成交量
-                    if price_change_pct >= min_volatility_percent and volume_usdt >= min_volume_usdt:
-                        ticker = self._parse_ticker(ticker_data['symbol'], ticker_data)
-                        opportunities.append(ticker)
+                    total_count += 1
+                    total_change += price_change_pct
+
+                    if price_change_pct > 0:
+                        rising_count += 1
+                    else:
+                        falling_count += 1
+
+                    # 1. 主流币种（降低门槛：1%波动即可）
+                    if symbol in mainstream_symbols and abs(price_change_pct) >= 1.0:
+                        mainstream_coins.append({
+                            "symbol": symbol,
+                            "24h涨跌": f"{price_change_pct:+.2f}%",
+                            "当前价格": last_price,
+                            "成交量": self._format_volume(volume_usdt),
+                            "趋势": "上涨" if price_change_pct > 0 else "下跌"
+                        })
+
+                    # 2. 上涨机会（高成交量 + 上涨）
+                    if (price_change_pct >= min_volatility_percent
+                        and volume_usdt >= min_volume_usdt):
+                        rising_opportunities.append({
+                            "symbol": symbol,
+                            "24h涨跌": f"+{price_change_pct:.2f}%",
+                            "当前价格": last_price,
+                            "成交量": self._format_volume(volume_usdt),
+                            "波动率": abs(price_change_pct)
+                        })
+
+                    # 3. 下跌警示（高成交量 + 大跌）
+                    if (price_change_pct <= -min_volatility_percent
+                        and volume_usdt >= min_volume_usdt):
+                        falling_warnings.append({
+                            "symbol": symbol,
+                            "24h涨跌": f"{price_change_pct:.2f}%",
+                            "当前价格": last_price,
+                            "成交量": self._format_volume(volume_usdt),
+                            "波动率": abs(price_change_pct)
+                        })
 
                 except (KeyError, ValueError) as e:
                     logger.warning(
@@ -337,15 +385,46 @@ class MarketDataTool(AsyncTool):
                     )
                     continue
 
-            # 按波动率降序排序，取TOP N
-            opportunities.sort(key=lambda t: abs(t.price_change_percent), reverse=True)
-            result = opportunities[:top_n]
+            # 排序
+            rising_opportunities.sort(key=lambda x: x["波动率"], reverse=True)
+            falling_warnings.sort(key=lambda x: x["波动率"], reverse=True)
+            mainstream_coins.sort(key=lambda x: float(x["24h涨跌"].rstrip('%')), reverse=True)
+
+            # 市场趋势判断
+            avg_change = total_change / total_count if total_count > 0 else 0
+            if avg_change > 1.0:
+                market_trend = "偏多（整体上涨）"
+            elif avg_change < -1.0:
+                market_trend = "偏空（整体下跌）"
+            else:
+                market_trend = "震荡（涨跌参半）"
+
+            result = {
+                "主流币种": mainstream_coins,
+                "上涨机会": rising_opportunities[:top_n],
+                "下跌警示": falling_warnings[:top_n],
+                "市场趋势": {
+                    "上涨币种数": rising_count,
+                    "下跌币种数": falling_count,
+                    "总币种数": total_count,
+                    "平均涨跌": f"{avg_change:+.2f}%",
+                    "整体趋势": market_trend,
+                    "涨跌比": f"{rising_count}:{falling_count}"
+                },
+                "分析建议": self._generate_market_advice(
+                    len(mainstream_coins),
+                    len(rising_opportunities),
+                    len(falling_warnings),
+                    market_trend
+                )
+            }
 
             logger.info(
                 "market_data.opportunity_coins_found",
-                total_candidates=len(opportunities),
-                returned=len(result),
-                top_symbols=[t.symbol for t in result[:5]]
+                mainstream=len(mainstream_coins),
+                rising=len(rising_opportunities),
+                falling=len(falling_warnings),
+                market_trend=market_trend
             )
 
             return result
@@ -353,6 +432,49 @@ class MarketDataTool(AsyncTool):
         except Exception as e:
             logger.exception("market_data.discover_opportunity_failed", error=str(e))
             raise MarketDataError(f"Failed to discover opportunity coins: {e}") from e
+
+    def _format_volume(self, volume_usdt: float) -> str:
+        """格式化成交量显示。"""
+        if volume_usdt >= 1_000_000_000:
+            return f"{volume_usdt / 1_000_000_000:.2f}B"
+        elif volume_usdt >= 1_000_000:
+            return f"{volume_usdt / 1_000_000:.1f}M"
+        else:
+            return f"{volume_usdt / 1_000:.1f}K"
+
+    def _generate_market_advice(
+        self,
+        mainstream_count: int,
+        rising_count: int,
+        falling_count: int,
+        market_trend: str
+    ) -> List[str]:
+        """生成市场分析建议。"""
+        advice = []
+
+        if mainstream_count == 0:
+            advice.append("⚠️ 主流币种波动率不足1%，市场可能缺乏方向")
+        elif mainstream_count > 0:
+            advice.append(f"✅ 发现{mainstream_count}个主流币种活跃，可作为稳健配置参考")
+
+        if rising_count > 10:
+            advice.append(f"📈 发现{rising_count}个上涨机会，市场情绪偏多")
+        elif rising_count > 0:
+            advice.append(f"💡 有{rising_count}个币种上涨，但整体机会有限")
+        else:
+            advice.append("⚠️ 没有符合条件的上涨机会，建议谨慎")
+
+        if falling_count > 10:
+            advice.append(f"⚠️ {falling_count}个币种大幅下跌，市场风险较高")
+
+        if "偏空" in market_trend:
+            advice.append("🛡️ 市场整体下跌，建议控制仓位或等待企稳信号")
+        elif "偏多" in market_trend:
+            advice.append("🚀 市场整体上涨，可适当参与强势品种")
+        else:
+            advice.append("⚖️ 市场震荡，建议精选个股而非追涨杀跌")
+
+        return advice
 
     def _parse_ticker(self, symbol: str, data: Dict[str, Any]) -> Ticker:
         try:

@@ -1,67 +1,106 @@
 # 待办事项
 
-## 已完成 (2025-10-10)
-- [x] **Telegram命令系统完成**：实现并部署10个完整Telegram命令（查询、操作、模型管理）。
-- [x] **Pause/Resume功能**：实现全局交易状态管理（ACTIVE/PAUSED），支持完全暂停/恢复系统。
-- [x] **全局状态管理器**：新增 `trading_state.py` 单例模式管理系统状态。
-- [x] **Scheduler集成**：集成暂停检查，PAUSED模式下跳过tick事件发送。
-- [x] **文档系统重构**：整理归档冗余文档，更新核心文档（README, progress-log）。
-- [x] **生产环境部署**：所有功能部署到生产环境并验证通过。
-- [x] **文档数量精简**：从14个文档精简到5个核心文档，提升可维护性。
+面向“无真实交易、A 股智能分析”版本的 Laca，以下清单覆盖从现阶段到交付上线的全部工作。已完成条目会标注 ✅，待执行任务采用 ☐。
 
-## 已完成 (2025-10-08)
-- [x] **Function Calling机制完善**：修复LLM工具调用的消息格式问题，支持`content: null`和原始`tool_call_id`保留。
-- [x] **错误容错增强**：LLMReasoner全面使用`.get()`方法，提供安全默认值，避免KeyError崩溃。
-- [x] **Telegram通知系统重构**：实现7段式详细决策报告，大幅提升用户体验（从"完全无法理解"到"清晰详尽"）。
-- [x] **基础工具注册**：新增5个Function Calling工具（市场数据、技术指标、投资组合、风险评估、趋势分析）。
-- [x] **工具执行验证**：单次决策成功调用9个工具，多轮推理（3轮）正常运行。
-- [x] **文档全面更新**：更新README.md、architecture.md、progress-log.md、todo.md，记录最新功能。
+## 阶段 0 · 项目定位与规划（已完成）
+- [x] 明确“仅输出信号、不对接真实交易”的产品范围。
+- [x] 基于现有代码与文档完成 A 股迁移执行方案（`china-a-share-migration-plan.md`）。
+- [x] 整理文档结构与进度日志，建立新项目的核心文档体系。
 
-## 已完成 (2025-10-04)
-- [x] **Enhanced LLM Agent 系统集成**：完成 EnhancedLLMReasoner、Function Calling、ConversationManager 等核心组件开发与集成。
-- [x] **ToolExecutor 工具执行引擎**：实现统一工具执行平台，支持权限管理、异步执行、错误恢复。
-- [x] **SecurityGuard 安全防护系统**：建立实时风险监控、违规检测、自动防护机制。
-- [x] **投资分析工具集**：开发专业投资分析工具，包括市场趋势分析、投资组合评估、智能仓位计算。
-- [x] **Orchestrator 集成验证**：成功集成 EnhancedLLMReasoner 到现有系统，所有集成测试通过。
-- [x] **文档体系完善**：创建 Enhanced LLM Agent 使用指南、系统集成报告、技术文档。
-- [x] **系统演示验证**：开发投资决策演示流程，验证完整AI决策链路。
+## 阶段 1 · 数据与基础服务
+- [ ] 封装 `AshareMarketDataClient`（Tushare Token、限流、重试、缓存）。
+- [ ] 实现 `AshareMarketDataTool`：
+  - [ ] 支持分钟线、日线、指数数据、行业/概念映射。
+  - [ ] 提供涨跌停价、停牌状态、北向资金、龙虎榜/资金流接口。
+  - [ ] 设计本地缓存策略（sqlite/duckdb + 内存 LRU）。
+- [ ] 构建交易日历服务：
+  - [ ] 同步 Tushare `trade_cal` 并缓存本地。
+  - [ ] 提供 `is_trading_day`、`current_session`、`next_trading_day` API。
+- [ ] 建立基础数据刷新脚本（盘前/盘后批量更新）。
 
-## Ready (基础设施)
-- [x] 初始化 Python 项目：`pyproject.toml`、依赖列表、基础目录引用。
-- [x] 编写配置加载模块（`config/settings.py`），支持多环境。
-- [x] 设计事件模型与优先队列接口。
-- [x] 搭建 Orchestrator 最小可运行主循环（含日志输出）。
-- [x] 将 RiskEngine 嵌入 Orchestrator 主循环，联动 AutoSignal。
-- [x] 实现至少一个通知通道（如 Telegram Bot），并与风险告警打通。
-- [x] Portfolio 快照估值引入现货价格，完善账户总权益口径。
-- [x] 在 RiskService 中引入风险事件去重/节流，避免重复告警。
-- [x] 提供命令接口查看最近风险告警与推送状态。
-- [x] 扩展 MarketDataTool 缓存策略，减少重复请求并提升容错。
-- [x] 打通 `manual_command` 的外部入口（CLI/FastAPI），方便触发 demo 流程。
-- [x] 丰富 ContextBuilder（行情聚合、风险指标缓存），减少重复拉取。
-- [x] 设计 Reasoner 输出与 TradingPlan 的数据结构，为后续策略迭代做准备。
-- [x] 扩展 TradingPlan 元数据（多步骤执行、风控前置条件）。
-- [x] 提炼 Observation/MarketContext 缓存策略，避免高频重复拉取。
+## 阶段 2 · 上下文与模拟账户
+- [ ] 改造 `ContextBuilder`：
+  - [ ] 引入盘前/盘中/盘后视图选择逻辑。
+  - [ ] 注入交易日历、停牌信息、行业标签、北向资金等指标。
+  - [ ] 支持 Tushare `ts_code` 与内部 symbol 的映射。
+- [ ] 新建 `simulated_portfolio` 模块：
+  - [ ] `signal_store.py` 记录 AI 输出信号、执行条件、状态。
+  - [ ] `virtual_portfolio.py` 维护模拟仓位、收益、风控指标。
+  - [ ] 提供查询接口给 Function Calling 与通知系统。
+- [ ] 替换 `TradingTool` 调用路径为“信号记录器”写入。
 
-## 核心工具模块
-- [x] PortfolioTool：持仓同步、盈亏计算（已完成并集成到 Enhanced LLM Agent）。
-- [x] TradingTool：下单封装 + dry-run（已完成并集成到 Enhanced LLM Agent）。
-- [x] RiskTool：基础风控规则实现（已完成并升级为 SecurityGuard 系统）。
-- [x] Notifier：Telegram/邮件推送接口（已完成 TelegramNotifier，其他通道待扩展）。
-- [x] Reasoner：LLM 推理链（已升级为 EnhancedLLMReasoner，支持 Function Calling）。
+## 阶段 3 · LLM 推理与 Prompt
+- [ ] 更新 Prompt / 模板（盘前计划、盘中监控、盘后复盘三种场景）。
+- [ ] 扩展 Function Calling 工具：
+  - [ ] `get_limit_price(ts_code)`、`get_intraday_stats(ts_code, freq)`。
+  - [ ] `get_industry_overview(industry_code)`、`get_northbound_flow()`。
+  - [ ] `record_signal(action, ts_code, target_weight, note)`。
+- [ ] 调整 `EnhancedLLMReasoner` 输出结构，新增持仓周期、T+1 说明、执行条件。
+- [ ] 更新 `decision_summarizer` 生成中文摘要，强调行业观点与信号条件。
 
-## Backlog (待扩展功能)
-- [ ] MarketDataTool：行情查询、缓存策略优化。
-- [ ] ResearchTool：新闻聚合 + LLM 摘要。
-- [ ] Review 服务：决策复盘与绩效统计。
-- [ ] 部署脚本与监控方案。
-- [ ] 为风险告警提供 API/前端回放接口。
+## 阶段 4 · 监控与通知
+- [ ] 改造 `RiskService` 为信号监控：
+  - [ ] `LimitUpDownMonitor`：信号标的触及涨跌停预警。
+  - [ ] `SignalConflictRule`：同一标的冲突信号提示。
+  - [ ] `ExposureMonitor`：模拟组合单票/单行业过高预警。
+- [ ] 升级通知渠道：
+  - [ ] Telegram 模板适配中文信号报告、盘后总结。
+  - [ ] 视需要新增企业微信/钉钉机器人适配器。
+- [ ] 丰富远程命令：`/signal <code>`、`/calendar`、`/northbound` 等。
 
-## Next (下一阶段优化)
-- [ ] **权限系统优化**：解决 calculate_position_size 工具的权限限制问题。
-- [ ] **性能监控**：建立系统性能指标监控和优化机制。
-- [ ] **策略扩展**：基于 Enhanced LLM Agent 开发更多投资策略。
-- [ ] **实盘集成**：将 Enhanced LLM Agent 与实盘交易系统深度集成。
-- [ ] **用户界面**：开发 Enhanced LLM Agent 的可视化管理界面。
+## 阶段 5 · 联调与验证
+- [ ] 构建历史交易日回放脚本，验证数据刷新、信号生成、通知链路。
+- [ ] 编写单元测试：
+  - [ ] `test_ashare_market_data_tool.py`
+  - [ ] `test_signal_store.py` / `test_virtual_portfolio.py`
+  - [ ] `test_reasoner_prompt_output.py`
+- [ ] 进行一周仿真运行，收集信号表现与系统稳定性反馈。
+- [ ] 根据反馈迭代 Prompt、监控阈值、调度频率。
 
-> 更新规则：完成任务后移至进度记录，并在此勾选删除。
+## 阶段 6 · 文档与交付
+- [ ] 撰写/更新：
+  - [ ] 《Tushare 接入与缓存策略说明》
+  - [ ] 《A 股信号 Prompt 标准》
+  - [ ] 《信号记录与复盘流程》
+  - [ ] 《调度与通知策略》
+- [ ] 整理最终运维/部署指引（分析型部署）。
+- [ ] 输出里程碑复盘，更新 `progress-log.md`。
+
+## 长期规划候选（完成核心功能后评估）
+- [ ] 引入公告/新闻情绪数据源，丰富信号维度。
+- [ ] 多模型协同与信号加权策略。
+- [ ] Web/BI 看板展示实时信号与模拟组合表现。
+- [ ] 结合回测框架评估 LLM 信号历史收益。
+
+## 已完成的基础设施改进（2025-10-23）
+
+### ✅ 双语Telegram支持 + 多群组架构
+- [x] **双语通知系统**：
+  - [x] 修复豆包Flash API URL（移除重复/v1路径）
+  - [x] AI摘要双语化（中文+英文，Flash模型生成）
+  - [x] 硬编码模板完全双语分离（`*_zh` 和 `*_en`）
+  - [x] 增强AI推理详情、机会币种发现、智能仓位管理三大模块双语化
+- [x] **多群组架构**：
+  - [x] `TelegramCommandHandler` 支持双群组（`en_chat_id` 参数）
+  - [x] 语言检测机制（基于 chat_id）
+  - [x] 消息自动路由（中文群/英文群）
+  - [x] 功能隔离（中文群全功能，英文群仅聊天+通知）
+- [x] **Laco聊天机器人多语言**：
+  - [x] `Message` dataclass 添加 `language` 字段
+  - [x] AI Prompt 双语化（英文群用英文prompt）
+  - [x] 快速回复、错误消息双语化
+  - [x] 自动语言检测和切换
+- [x] **生产部署**：
+  - [x] 服务运行正常（中文群 + 英文群）
+  - [x] 通知双语化验证通过
+  - [x] Laco聊天英文群测试就绪
+
+**受影响文件**：
+- `src/lacopro/agent/decision_summarizer.py`
+- `src/lacopro/agent/orchestrator.py`
+- `src/lacopro/notifications/telegram_commands.py`
+- `src/lacopro/laco_chatbot/message_batcher.py`
+- `src/lacopro/laco_chatbot/agent.py`
+- `live_trading_config.py`
+
+> 说明：历史 Binance 版本的任务列表已归档在 `docs/archive/todo-legacy.md`。本清单会随里程碑推进持续更新。
