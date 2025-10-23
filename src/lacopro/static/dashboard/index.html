@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LacoPro · Agent 控制中枢</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="./styles.css" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' x2='1' y1='0' y2='1'%3E%3Cstop offset='0' stop-color='%236fffe9'/%3E%3Cstop offset='1' stop-color='%2359b7ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%23050810'/%3E%3Cpath d='M20 20h8l4 6 4-6h8l-8 12 8 12h-8l-4-6-4 6h-8l8-12z' fill='url(%23g)'/%3E%3C/svg%3E" />
+</head>
+<body>
+    <div class="nebula" aria-hidden="true"></div>
+    <div class="language-switch" id="language-switch">
+        <span class="language-switch__indicator">
+            <span class="language-switch__option is-active" data-lang="zh">中文</span>
+            <span>｜</span>
+            <span class="language-switch__option" data-lang="en">EN</span>
+        </span>
+    </div>
+
+    <header class="hero">
+        <div class="hero__badge" data-i18n="hero.badge">LacoPro · Autonomous Trading Intelligence</div>
+        <h1 class="hero__title" data-i18n="hero.title">Agent 指挥舱</h1>
+        <p class="hero__subtitle" data-i18n="hero.subtitle">实时洞察 AI 投资体的推理链路、资产脉动与风险态势</p>
+    </header>
+
+    <main class="grid">
+        <section class="panel panel--metrics" id="overview-panel">
+            <h2 class="panel__title" data-i18n="panel.metrics.title">核心指标</h2>
+            <div class="metrics" id="core-metrics">
+                <!-- Filled by app.js -->
+            </div>
+            <div class="meta">
+                <div class="meta__item"><span data-i18n="meta.model">当前模型</span><strong id="active-model">-</strong></div>
+                <div class="meta__item"><span data-i18n="meta.confidence">平均信心</span><strong id="avg-confidence">-</strong></div>
+                <div class="meta__item"><span data-i18n="meta.snapshot">最新快照</span><strong id="snapshot-time">-</strong></div>
+            </div>
+        </section>
+
+        <section class="panel panel--scene">
+            <h2 class="panel__title" data-i18n="panel.chain.title">链式推理全景</h2>
+            <p class="panel__caption" data-i18n="panel.chain.caption">每一次决策都包含多轮思考与工具协同</p>
+            <div id="chain-scene" class="scene"></div>
+        </section>
+
+        <section class="panel panel--charts">
+            <h2 class="panel__title" data-i18n="panel.charts.title">资产与风控监测</h2>
+            <div class="charts">
+                <div class="chart" id="equity-chart"></div>
+                <div class="chart" id="distribution-chart"></div>
+                <div class="chart" id="alerts-chart"></div>
+            </div>
+        </section>
+
+        <section class="panel panel--timeline">
+            <h2 class="panel__title" data-i18n="panel.timeline.title">推理时间轴</h2>
+            <div class="timeline" id="timeline"></div>
+        </section>
+
+        <section class="panel panel--insight">
+            <h2 class="panel__title" data-i18n="panel.insight.title">最新决策洞察</h2>
+            <div class="insight" id="latest-insight">
+                <div class="insight__header">
+                    <span class="badge" id="latest-action">-</span>
+                    <span id="latest-model"></span>
+                    <span id="latest-time"></span>
+                </div>
+                <p class="insight__summary" id="latest-summary">暂无决策</p>
+                <div class="insight__details" id="latest-details"></div>
+            </div>
+        </section>
+
+        <footer class="footer">
+            <p data-i18n="footer.caption">构建于 LacoPro Core · 多轮推理 · Function Calling · 三层记忆系统</p>
+            <p data-i18n="footer.copyright">Copyright © <span id="foot-year"></span> LacoPro</p>
+        </footer>
+    </main>
+
+    <script src="./vendor/echarts.min.js"></script>
+    <script src="./vendor/three.min.js"></script>
+    <script src="./vendor/gsap.min.js"></script>
+    <script src="./app.js"></script>
+</body>
+</html>

@@ -55,3 +55,13 @@ class TradingPlanRecord(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
     source_event_id: Optional[str] = None
 
+
+class TranslationCacheRecord(SQLModel, table=True):
+    __tablename__ = "translation_cache"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    text_hash: str = Field(index=True, unique=True)
+    source_text: str
+    target_lang: str
+    translated_text: str
+    updated_at: datetime = Field(default_factory=datetime.utcnow, index=True)

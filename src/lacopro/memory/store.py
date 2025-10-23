@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel import select
 
-from .models import PortfolioSnapshotRecord, SQLModel, TradeLog, RiskAlertRecord, TradingPlanRecord
+from .models import (
+    PortfolioSnapshotRecord,
+    SQLModel,
+    TradeLog,
+    RiskAlertRecord,
+    TradingPlanRecord,
+    TranslationCacheRecord,
+)
 
 
 class Database:
@@ -121,3 +129,40 @@ class Database:
                 .limit(limit)
             )
             return list(result.all())
+
+    async def get_translation(self, text_hash: str) -> Optional[TranslationCacheRecord]:
+        async with self.session() as session:
+            result = await session.exec(
+                select(TranslationCacheRecord).where(TranslationCacheRecord.text_hash == text_hash)
+            )
+            return result.first()
+
+    async def upsert_translation(
+        self,
+        *,
+        text_hash: str,
+        source_text: str,
+        target_lang: str,
+        translated_text: str,
+    ) -> TranslationCacheRecord:
+        async with self.session() as session:
+            result = await session.exec(
+                select(TranslationCacheRecord).where(TranslationCacheRecord.text_hash == text_hash)
+            )
+            record = result.first()
+            if record:
+                record.source_text = source_text
+                record.target_lang = target_lang
+                record.translated_text = translated_text
+                record.updated_at = datetime.utcnow()
+            else:
+                record = TranslationCacheRecord(
+                    text_hash=text_hash,
+                    source_text=source_text,
+                    target_lang=target_lang,
+                    translated_text=translated_text,
+                )
+                session.add(record)
+            await session.commit()
+            await session.refresh(record)
+            return record
