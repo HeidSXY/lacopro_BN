@@ -17,6 +17,8 @@ from .models import (
     RiskAlertRecord,
     TradingPlanRecord,
     TranslationCacheRecord,
+    DecisionDiagnosisRecord,
+    ProposalOptionRecord,
 )
 
 
@@ -180,3 +182,72 @@ class Database:
             await session.commit()
             await session.refresh(record)
             return record
+
+    async def save_diagnosis(
+        self,
+        *,
+        decision_id: int,
+        diagnosis: Dict[str, Any],
+    ) -> DecisionDiagnosisRecord:
+        """保存Agent对决策的诊断"""
+        async with self.session() as session:
+            record = DecisionDiagnosisRecord(
+                decision_id=decision_id,
+                diagnosis=diagnosis,
+            )
+            session.add(record)
+            await session.commit()
+            await session.refresh(record)
+            return record
+
+    async def save_proposal_option(
+        self,
+        *,
+        decision_id: int,
+        proposal_id: int,
+        name: str,
+        action: str,
+        description: Optional[str] = None,
+        evaluation_score: Optional[float] = None,
+        was_selected: bool = False,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> ProposalOptionRecord:
+        """保存Agent生成的决策方案选项"""
+        async with self.session() as session:
+            record = ProposalOptionRecord(
+                decision_id=decision_id,
+                proposal_id=proposal_id,
+                name=name,
+                action=action,
+                description=description,
+                evaluation_score=evaluation_score,
+                was_selected=was_selected,
+                details=details or {},
+            )
+            session.add(record)
+            await session.commit()
+            await session.refresh(record)
+            return record
+
+    async def save_proposal_evaluation(
+        self,
+        *,
+        decision_id: int,
+        proposals: List[Dict[str, Any]],
+        selected_id: int,
+    ) -> None:
+        """保存整个方案评估过程"""
+        async with self.session() as session:
+            for proposal in proposals:
+                record = ProposalOptionRecord(
+                    decision_id=decision_id,
+                    proposal_id=proposal.get("proposal_id", 0),
+                    name=proposal.get("name", ""),
+                    action=proposal.get("action", ""),
+                    description=proposal.get("description"),
+                    evaluation_score=proposal.get("score"),
+                    was_selected=proposal.get("proposal_id") == selected_id,
+                    details=proposal,
+                )
+                session.add(record)
+            await session.commit()

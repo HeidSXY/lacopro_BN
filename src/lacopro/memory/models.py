@@ -65,3 +65,29 @@ class TranslationCacheRecord(SQLModel, table=True):
     target_lang: str
     translated_text: str
     updated_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+
+
+class DecisionDiagnosisRecord(SQLModel, table=True):
+    """记录Agent对其决策的自我诊断"""
+    __tablename__ = "decision_diagnoses"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    decision_id: int = Field(index=True)  # 对应trading_plans的id
+    diagnosis: dict = Field(sa_column=Column(JSON))  # 诊断结果JSON
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+
+
+class ProposalOptionRecord(SQLModel, table=True):
+    """记录Agent生成的多个决策方案选项"""
+    __tablename__ = "proposal_options"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    decision_id: int = Field(index=True)  # 对应trading_plans的id
+    proposal_id: int  # 方案在该决策中的序号(1,2,3...)
+    name: str  # 方案名称
+    action: str  # BUY/SELL/HOLD/REBALANCE
+    description: Optional[str] = None
+    evaluation_score: Optional[float] = None  # 评估得分
+    was_selected: bool = False  # 是否被选中
+    details: dict = Field(sa_column=Column(JSON))  # 完整的方案细节
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
