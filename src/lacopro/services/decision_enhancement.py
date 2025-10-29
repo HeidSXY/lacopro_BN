@@ -6,9 +6,7 @@ from typing import Any, Dict, Optional
 
 import structlog
 
-from lacopro.llm.client import LLMClient
 from lacopro.memory.store import Database
-from lacopro.agent.reasoner import TradingPlan
 from .decision_diagnostic import DecisionDiagnostic
 from .proposal_generator import ProposalGenerator, ProposalEvaluator
 
@@ -18,7 +16,7 @@ logger = structlog.get_logger("decision_enhancement")
 class DecisionEnhancer:
     """增强决策流程：诊断 + 方案生成 + 方案评估 + 选择"""
 
-    def __init__(self, llm_client: LLMClient, database: Database):
+    def __init__(self, llm_client: Any, database: Database):
         self.llm_client = llm_client
         self.database = database
         self.diagnostic = DecisionDiagnostic(llm_client, database)

@@ -7,7 +7,6 @@ from typing import Any, Dict, List, Optional
 
 import structlog
 
-from lacopro.llm.client import LLMClient
 from lacopro.memory.store import Database
 
 logger = structlog.get_logger("proposal_generator")
@@ -16,7 +15,7 @@ logger = structlog.get_logger("proposal_generator")
 class ProposalGenerator:
     """生成多个完全不同的决策方案"""
 
-    def __init__(self, llm_client: LLMClient, database: Database):
+    def __init__(self, llm_client: Any, database: Database):
         self.llm_client = llm_client
         self.database = database
 

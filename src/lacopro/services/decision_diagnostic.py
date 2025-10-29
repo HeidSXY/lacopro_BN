@@ -8,7 +8,6 @@ from typing import Any, Dict, Optional
 import structlog
 
 from lacopro.memory.store import Database
-from lacopro.llm.client import LLMClient
 
 logger = structlog.get_logger("decision_diagnostic")
 
@@ -16,7 +15,7 @@ logger = structlog.get_logger("decision_diagnostic")
 class DecisionDiagnostic:
     """诊断Agent的决策质量和思维过程"""
 
-    def __init__(self, llm_client: LLMClient, database: Database):
+    def __init__(self, llm_client: Any, database: Database):
         self.llm_client = llm_client
         self.database = database
 
