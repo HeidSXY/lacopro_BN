@@ -22,6 +22,8 @@ from lacopro.agent.context import Observation
 from lacopro.agent.events import EventType
 from lacopro.agent.reasoner import PlanStep, Reasoner, ReasonerResult, TradingPlan
 from lacopro.config.settings import Settings, get_settings
+from lacopro.memory.store import Database
+from lacopro.services.decision_enhancement import DecisionEnhancer
 
 from .function_calling import ToolCall, ToolCallStatus, global_registry
 from .tool_executor import ToolExecutor, PermissionLevel
@@ -39,6 +41,7 @@ class EnhancedLLMReasoner(Reasoner):
         *,
         settings: Optional[Settings] = None,
         client: Optional[httpx.AsyncClient] = None,
+        database: Optional[Database] = None,
         provider: str = "yunwu",
         model: Optional[str] = None,
         temperature: float = 0.3,
@@ -55,6 +58,7 @@ class EnhancedLLMReasoner(Reasoner):
         self.settings = settings or get_settings()
         self._client_provided = client is not None
         self._client = client or httpx.AsyncClient(timeout=timeout)
+        self._database = database
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.max_reasoning_rounds = max_reasoning_rounds
@@ -78,7 +82,7 @@ class EnhancedLLMReasoner(Reasoner):
             # 如果主provider是yunwu，备用是doubao；反之亦然
             self.fallback_provider = "doubao" if self.provider == "yunwu" else "yunwu"
             self.fallback_config = self._get_provider_config(self.fallback_provider)
-        
+
         # 初始化组件
         self.conversation_manager = ConversationManager()
         self.tool_executor = ToolExecutor(
@@ -89,7 +93,7 @@ class EnhancedLLMReasoner(Reasoner):
                 PermissionLevel.RISK
             }
         )
-        
+
         logger.info(
             "enhanced_llm_reasoner.initialized",
             provider=self.provider,
@@ -97,7 +101,8 @@ class EnhancedLLMReasoner(Reasoner):
             enable_function_calling=self.enable_function_calling,
             max_reasoning_rounds=self.max_reasoning_rounds,
             max_retries=self.max_retries,
-            fallback_provider=self.fallback_provider
+            fallback_provider=self.fallback_provider,
+            database_enabled=database is not None
         )
 
     def _configure_provider(self, provider: str, model: Optional[str] = None) -> None:
@@ -206,16 +211,46 @@ class EnhancedLLMReasoner(Reasoner):
         try:
             # 执行多轮推理
             final_decision = await self._multi_round_reasoning(observation, conversation_id)
-            
+
             # 转换为交易计划
             trading_plan = await self._create_plan_from_enhanced_decision(
                 observation, final_decision, conversation_id
             )
-            
+
             # 生成结果
             reasoning_chain = self.conversation_manager.get_reasoning_chain(conversation_id=conversation_id)
             notes = self._generate_notes(final_decision, reasoning_chain)
-            
+
+            # 🚀 集成DecisionEnhancer：诊断和方案生成
+            if self._database:
+                try:
+                    enhancer = DecisionEnhancer(
+                        llm_client=self,
+                        database=self._database
+                    )
+                    # 提取初始上下文中的市场和投资组合信息
+                    market_state = initial_context.get("market_context", {})
+                    portfolio_state = initial_context.get("portfolio_context", {})
+
+                    enhanced_decision = await enhancer.enhance_decision(
+                        decision=final_decision,
+                        market_state=market_state,
+                        portfolio_state=portfolio_state
+                    )
+
+                    logger.info(
+                        "decision_enhancement.completed",
+                        conversation_id=conversation_id,
+                        enhanced=True
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "decision_enhancement.failed",
+                        error=str(exc),
+                        conversation_id=conversation_id
+                    )
+                    # 如果增强失败，继续使用原始决策
+
             logger.info(
                 "enhanced_llm_reasoner.planning_completed",
                 conversation_id=conversation_id,
@@ -223,7 +258,7 @@ class EnhancedLLMReasoner(Reasoner):
                 reasoning_steps=len(reasoning_chain),
                 tool_calls=len(self.conversation_manager.get_tool_call_history(conversation_id))
             )
-            
+
             return ReasonerResult(plan=trading_plan, notes=notes)
             
         except Exception as exc:
@@ -1204,6 +1239,46 @@ class EnhancedLLMReasoner(Reasoner):
         
         return notes
     
+    async def call_llm(
+        self,
+        prompt: str,
+        temperature: Optional[float] = None,
+        timeout: Optional[float] = None
+    ) -> str:
+        """简化的LLM调用接口（用于决策增强模块）。
+
+        这个方法提供了一个简化的接口，供DecisionDiagnostic和ProposalGenerator使用。
+        """
+        # 保存原始temperature并临时切换
+        original_temp = self.temperature
+        if temperature is not None:
+            self.temperature = temperature
+
+        # 构建消息
+        messages = [{"role": "user", "content": prompt}]
+
+        try:
+            # 调用LLM API（带重试和fallback）
+            response = await self._call_llm_with_retry_and_fallback(messages, tools=None)
+            content = response.get("content", "")
+
+            if not content:
+                logger.warning("call_llm.empty_response")
+                return ""
+
+            return content
+
+        except Exception as exc:
+            logger.error(
+                "call_llm.failed",
+                error=str(exc),
+                prompt_length=len(prompt)
+            )
+            raise
+        finally:
+            # 恢复原始temperature
+            self.temperature = original_temp
+
     async def close(self) -> None:
         """关闭客户端。"""
         if not self._client_provided:

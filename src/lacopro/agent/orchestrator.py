@@ -905,7 +905,7 @@ async def _demo_bootstrap() -> None:
     )
 
     context_builder = ContextBuilder(portfolio_tool)
-    reasoner = EnhancedLLMReasoner(settings=settings, provider="yunwu")
+    reasoner = EnhancedLLMReasoner(settings=settings, provider="yunwu", database=database)
 
     orchestrator = Orchestrator(
         queue=queue,

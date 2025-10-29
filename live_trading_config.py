@@ -106,6 +106,7 @@ async def start_live_trading():
     # 使用增强版LLM推理器（支持Function Calling和多轮推理）
     reasoner = EnhancedLLMReasoner(
         settings=settings,
+        database=database,  # 传入database用于决策增强（诊断+方案生成）
         provider="yunwu",
         max_reasoning_rounds=10,  # 最多10轮推理（给AI最大的自主决策空间）
         enable_function_calling=True
