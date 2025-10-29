@@ -60,13 +60,18 @@ async def translate_text(
         "max_tokens": 512,
     }
 
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(url, headers=headers, json=payload)
-        if response.status_code >= 400:
-            raise TranslationError(
-                f"translation failed ({response.status_code}): {response.text}"
-            )
-        data = response.json()
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(url, headers=headers, json=payload)
+            if response.status_code >= 400:
+                raise TranslationError(
+                    f"translation failed ({response.status_code}): {response.text}"
+                )
+            data = response.json()
+    except httpx.HTTPError as exc:  # 网络或连接错误
+        raise TranslationError(f"translation http error: {exc}") from exc
+    except Exception as exc:  # 其他异常统一转为 TranslationError，避免向外抛裸异常
+        raise TranslationError(f"translation unexpected error: {exc}") from exc
 
     try:
         message = data["choices"][0]["message"]["content"].strip()

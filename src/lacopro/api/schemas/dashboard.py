@@ -123,6 +123,7 @@ class TranslationRequest(BaseModel):
 
 class TranslationResponse(BaseModel):
     translation: str
+    fallback: bool = False
 
 
 __all__ = [

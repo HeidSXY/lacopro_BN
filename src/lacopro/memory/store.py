@@ -22,7 +22,17 @@ from .models import (
 
 class Database:
     def __init__(self, url: str = "sqlite+aiosqlite:///./lacopro.db") -> None:
-        self.engine = create_async_engine(url, echo=False)
+        # 配置连接参数：启用WAL模式、增加超时、优化并发性能
+        connect_args = {
+            "check_same_thread": False,  # 允许多线程访问
+            "timeout": 30.0,  # 30秒超时，避免长时间等待
+        }
+        self.engine = create_async_engine(
+            url,
+            echo=False,
+            connect_args=connect_args,
+            pool_pre_ping=True,  # 连接前检查有效性
+        )
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
@@ -32,6 +42,10 @@ class Database:
     async def init_db(self) -> None:
         async with self.engine.begin() as conn:
             await conn.run_sync(SQLModel.metadata.create_all)
+            # 启用WAL模式，允许并发读写，大幅提升性能
+            await conn.exec_driver_sql("PRAGMA journal_mode=WAL;")
+            await conn.exec_driver_sql("PRAGMA synchronous=NORMAL;")
+            await conn.exec_driver_sql("PRAGMA busy_timeout=30000;")  # 30秒busy_timeout
 
     async def log_trade(
         self,

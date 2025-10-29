@@ -9,11 +9,17 @@
         scene: null,
         camera: null,
         tooltip: null,
+        tooltipPositioner: null,
         meshes: [],
         animationFrame: null,
-        locale: 'zh',
+        locale: 'en',
         translationCache: new Map(),
         pendingTranslations: new Map(),
+        chainPointerHandler: null,
+        chainLeaveHandler: null,
+        bootLoader: null,
+        isBooting: true,
+        lastPointer: null,
     };
 
     const I18N = {
@@ -32,6 +38,9 @@
             'meta.snapshot': '最新快照',
             'footer.caption': '构建于 LacoPro Core · 多轮推理 · Function Calling · 三层记忆系统',
             'footer.copyright': 'Copyright © <span id="foot-year"></span> LacoPro',
+            'footer.community.title': '社区联络',
+            'footer.community.telegram': '加入 Telegram 社群',
+            'footer.community.twitter': '关注 X 频道',
             'metrics.decisions': '决策总数',
             'metrics.trades': '执行交易',
             'metrics.trade_decisions': '交易型决策',
@@ -43,6 +52,17 @@
             'timeline.model': '模型',
             'timeline.confidence': '信心',
             'timeline.step.status': '状态',
+            'timeline.metric.rounds': '推理轮数',
+            'timeline.metric.tools': '工具调用',
+            'timeline.metric.trades': '交易指令',
+            'timeline.metric.risk': '风险等级',
+            'timeline.section.reasoning': '推理链路',
+            'timeline.section.tools': '工具调用日志',
+            'timeline.section.trades': '交易执行',
+            'timeline.section.observation': '环境观测',
+            'timeline.section.empty': '暂无数据',
+            'timeline.toggle.expand': '展开详情',
+            'timeline.toggle.collapse': '收起详情',
             'insight.model': '模型',
             'insight.reasoning': '推理轨迹',
             'charts.legend.equity': '权益',
@@ -50,8 +70,18 @@
             'charts.legend.placeholder': '暂无数据',
             'error.load_failed': '⚠️ 无法加载数据',
             'chain.empty': '暂无推理链路数据',
+            'chain.metrics.rounds': '思考轮次',
+            'chain.metrics.tools': '工具调用',
+            'chain.metrics.nodes': '链节点数',
+            'chain.metrics.links': '链路连接',
+            'chain.metrics.confidence': '决策置信度',
+            'chain.metrics.risk': '风险等级',
+            'chain.section.reasoning': '推理轨迹回放',
+            'chain.section.tools': '工具信号板',
+            'chain.section.empty': '暂无记录',
             'tooltip.default': '无详情',
-            'translation.loading': '翻译中…',
+            'translation.loading': '翻译中...',
+            'translation.error': '翻译失败',
         },
         en: {
             'hero.badge': 'LacoPro · Autonomous Trading Intelligence',
@@ -68,6 +98,9 @@
             'meta.snapshot': 'Last Snapshot',
             'footer.caption': 'Powered by LacoPro Core · Multi-round Reasoning · Function Calling · Tri-Layer Memory',
             'footer.copyright': 'Copyright © <span id="foot-year"></span> LacoPro',
+            'footer.community.title': 'Community Channels',
+            'footer.community.telegram': 'Join Telegram',
+            'footer.community.twitter': 'Follow on X',
             'metrics.decisions': 'Total Decisions',
             'metrics.trades': 'Executed Trades',
             'metrics.trade_decisions': 'Trade Decisions',
@@ -79,6 +112,17 @@
             'timeline.model': 'Model',
             'timeline.confidence': 'Confidence',
             'timeline.step.status': 'Status',
+            'timeline.metric.rounds': 'Reasoning Rounds',
+            'timeline.metric.tools': 'Tool Calls',
+            'timeline.metric.trades': 'Trade Signals',
+            'timeline.metric.risk': 'Risk Tier',
+            'timeline.section.reasoning': 'Reasoning Sequence',
+            'timeline.section.tools': 'Tool Invocation Log',
+            'timeline.section.trades': 'Executed Trades',
+            'timeline.section.observation': 'Observations',
+            'timeline.section.empty': 'No data',
+            'timeline.toggle.expand': 'Expand details',
+            'timeline.toggle.collapse': 'Collapse details',
             'insight.model': 'Model',
             'insight.reasoning': 'Reasoning Trace',
             'charts.legend.equity': 'Equity',
@@ -86,8 +130,18 @@
             'charts.legend.placeholder': 'No data',
             'error.load_failed': '⚠️ Failed to load data',
             'chain.empty': 'No reasoning chain available',
+            'chain.metrics.rounds': 'Reasoning Rounds',
+            'chain.metrics.tools': 'Tool Calls',
+            'chain.metrics.nodes': 'Nodes in Chain',
+            'chain.metrics.links': 'Signal Links',
+            'chain.metrics.confidence': 'Decision Confidence',
+            'chain.metrics.risk': 'Risk Tier',
+            'chain.section.reasoning': 'Reasoning Playback',
+            'chain.section.tools': 'Tool Signal Board',
+            'chain.section.empty': 'No entries yet',
             'tooltip.default': 'No detail',
-            'translation.loading': 'Translating…',
+            'translation.loading': 'Translating...',
+            'translation.error': 'Translation unavailable',
         },
     };
 
@@ -101,11 +155,90 @@
         { key: 'cash_balance', source: 'summary.portfolio.cash_balance', formatter: formatNumber },
     ];
 
+    const IGNORED_METADATA_KEYS = new Set([
+        'reasoning_trace',
+        'reasoning_steps',
+        'tool_calls',
+        'tools',
+        'observation_summary',
+        'observation',
+        'decision',
+        'confidence',
+        'llm_model',
+        'llm_provider',
+        'rounds',
+        'reasoning_rounds',
+        'fallback',
+        'chain',
+        'steps',
+        'account_snapshot',
+        'account',
+        'portfolio_state',
+        'risk_assessment',
+        'risk_summary',
+        'strategy_notes',
+        'strategy_brief',
+        'market_snapshot',
+        'market',
+        'market_status',
+    ]);
+
     document.addEventListener('DOMContentLoaded', () => {
+        prepareBootLoader();
         setupLanguageSwitch();
         applyLocale();
+        initAmbientEffects();
         loadDashboard();
     });
+
+    function delay(ms) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    function prepareBootLoader() {
+        state.bootLoader = document.getElementById('boot-loader');
+        state.isBooting = true;
+        updateBootStatus('Initializing cognition stream...');
+    }
+
+    function updateBootStatus(message) {
+        if (!state.bootLoader) return;
+        const status = state.bootLoader.querySelector('.boot-loader__status');
+        if (status) {
+            status.textContent = message;
+        }
+    }
+
+    async function settleTranslations() {
+        if (!state.pendingTranslations.size) return;
+        let attempts = 0;
+        const MAX_ATTEMPTS = 3;
+        while (state.pendingTranslations.size && attempts < MAX_ATTEMPTS) {
+            const pending = Array.from(state.pendingTranslations.values());
+            await Promise.race([Promise.allSettled(pending), delay(1500)]);
+            attempts += 1;
+        }
+        if (state.pendingTranslations.size) {
+            console.warn('Translation promises still pending after timeout window. Proceeding with partial results.');
+        }
+    }
+
+    function completeBoot(withError = false) {
+        if (!state.isBooting) return;
+        state.isBooting = false;
+        const body = document.body;
+        if (withError) {
+            updateBootStatus('Data stream interrupted.');
+        } else {
+            updateBootStatus('Neural console online.');
+        }
+        requestAnimationFrame(() => {
+            body.classList.remove('is-booting');
+            if (state.bootLoader) {
+                state.bootLoader.classList.add('is-hidden');
+            }
+        });
+    }
 
     function t(key) {
         return I18N[state.locale][key] ?? I18N.zh[key] ?? key;
@@ -137,14 +270,44 @@
     }
 
     function applyLocale() {
+        const html = document.documentElement;
+        if (html) {
+            html.setAttribute('lang', state.locale === 'zh' ? 'zh-CN' : 'en');
+        }
         document.querySelectorAll('[data-i18n]').forEach((el) => {
             const key = el.dataset.i18n;
             if (!key) return;
-            el.innerHTML = t(key);
+            const localized = t(key);
+            el.innerHTML = localized;
+            if (el.classList.contains('hero__title-text')) {
+                const ghost = document.createElement('div');
+                ghost.innerHTML = localized;
+                const content = ghost.textContent || localized;
+                el.dataset.content = content;
+            }
         });
         if (state.summary) {
             renderMetricsLabels();
         }
+    }
+
+    function initAmbientEffects() {
+        if (!window.gsap) return;
+        const tl = window.gsap.timeline({ defaults: { ease: 'power3.out' } });
+        tl.from('.hero__badge', { opacity: 0, y: -20, duration: 0.6 })
+            .from('.hero__title-text', { opacity: 0, y: 30, duration: 0.8 }, '-=0.3')
+            .from('.hero__subtitle', { opacity: 0, y: 22, duration: 0.6 }, '-=0.4')
+            .from('.hero__meta', { opacity: 0, y: 18, duration: 0.6 }, '-=0.4');
+
+        window.gsap.utils.toArray('.panel').forEach((panel, index) => {
+            window.gsap.from(panel, {
+                opacity: 0,
+                y: 42,
+                duration: 0.85,
+                delay: 0.45 + index * 0.08,
+                ease: 'power3.out',
+            });
+        });
     }
 
     function renderMetricsLabels() {
@@ -182,6 +345,42 @@
         }
     }
 
+    function formatMetaKey(key) {
+        return String(key || '')
+            .split(/[_\-\s]+/)
+            .filter(Boolean)
+            .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
+            .join(' ');
+    }
+
+    function formatMetaValue(value, depth = 0, locale = state.locale) {
+        if (value == null) return '';
+        if (typeof value === 'string') return value;
+        if (typeof value === 'number') {
+            if (!Number.isFinite(value)) return String(value);
+            if (Math.abs(value) >= 1e6) return (value / 1e6).toFixed(2) + 'M';
+            if (Math.abs(value) >= 1e3) return (value / 1e3).toFixed(2) + 'K';
+            return depth > 0 ? value.toString() : value.toFixed(2);
+        }
+        if (typeof value === 'boolean') return value ? (locale === 'zh' ? '是' : 'YES') : locale === 'zh' ? '否' : 'NO';
+        if (Array.isArray(value)) {
+            if (!value.length) return '';
+            return value
+                .slice(0, 5)
+                .map((item) => formatMetaValue(item, depth + 1, locale))
+                .filter(Boolean)
+                .join(' · ');
+        }
+        if (typeof value === 'object') {
+            const entries = Object.entries(value)
+                .filter(([, v]) => v != null)
+                .slice(0, 6)
+                .map(([k, v]) => `${formatMetaKey(k)}=${formatMetaValue(v, depth + 1, locale)}`);
+            return entries.join(' | ');
+        }
+        return String(value);
+    }
+
     function getByPath(source, path) {
         if (!source || !path) return undefined;
         const segments = path.split('.');
@@ -203,6 +402,7 @@
 
     async function loadDashboard() {
         try {
+            updateBootStatus('Synchronizing live telemetry...');
             const [summary, timeline, performance, chain] = await Promise.all([
                 fetchJSON('/api/dashboard/summary'),
                 fetchJSON('/api/dashboard/timeline?limit=25'),
@@ -213,10 +413,17 @@
             state.timeline = timeline;
             state.performance = performance;
             state.chain = chain;
+            updateBootStatus('Rendering intelligence feed...');
             renderAll();
+            updateBootStatus('Calibrating translation matrix...');
+            Promise.race([settleTranslations(), delay(1500)])
+                .catch(() => {})
+                .finally(() => completeBoot());
         } catch (error) {
             console.error(error);
             renderError(error);
+            updateBootStatus('Data stream interrupted.');
+            completeBoot(true);
         }
     }
 
@@ -237,6 +444,7 @@
         renderTimeline();
         renderLatestInsight();
         renderCharts();
+        renderChainConsole();
         renderChain();
     }
 
@@ -321,42 +529,98 @@
             container.appendChild(empty);
             return;
         }
+
         state.timeline.forEach((item) => {
             const card = document.createElement('article');
             card.className = 'timeline-card';
 
-            const metaRow = document.createElement('div');
-            metaRow.className = 'timeline-card__meta';
+            const header = document.createElement('div');
+            header.className = 'timeline-card__header';
+
             const badge = document.createElement('span');
             badge.className = `badge ${badgeByAction(item.decision?.action)}`;
             badge.textContent = (item.decision?.action || 'UNKNOWN').toUpperCase();
-            metaRow.appendChild(badge);
+            header.appendChild(badge);
+
+            const meta = document.createElement('div');
+            meta.className = 'timeline-card__meta';
 
             const timeNode = document.createElement('span');
             timeNode.textContent = formatTime(item.created_at);
-            metaRow.appendChild(timeNode);
+            meta.appendChild(timeNode);
 
             const modelNode = document.createElement('span');
             renderLocalizedText(modelNode, `${t('timeline.model')}: ${item.llm?.model || '-'}`);
-            metaRow.appendChild(modelNode);
+            meta.appendChild(modelNode);
 
             const confidenceNode = document.createElement('span');
             confidenceNode.textContent = `${t('timeline.confidence')}: ${(item.decision?.confidence ?? 0).toFixed(2)}`;
-            metaRow.appendChild(confidenceNode);
+            meta.appendChild(confidenceNode);
 
-            card.appendChild(metaRow);
+            const riskNode = document.createElement('span');
+            riskNode.textContent = `${t('timeline.metric.risk')}: ${(item.decision?.risk_level || '--').toString().toUpperCase()}`;
+            meta.appendChild(riskNode);
+
+            header.appendChild(meta);
+            card.appendChild(header);
 
             const summaryNode = document.createElement('p');
             summaryNode.className = 'timeline-card__summary';
-            renderLocalizedText(summaryNode, item.summary || '-');
+            const summaryText = item.summary && String(item.summary).trim().length ? item.summary : '-';
+            renderLocalizedText(summaryNode, summaryText);
             card.appendChild(summaryNode);
 
-            const detailGrid = document.createElement('div');
-            detailGrid.className = 'detail-grid';
-            renderTradesMini(detailGrid, item.trades);
-            renderStepsMini(detailGrid, item.steps);
-            card.appendChild(detailGrid);
+            card.appendChild(buildTimelineStatsRow(item));
 
+            const detailGrid = document.createElement('div');
+            detailGrid.className = 'timeline-card__grid';
+
+            detailGrid.appendChild(
+                buildTimelineSectionSimple(
+                    state.locale === 'zh' ? '推理摘录' : 'Reasoning Highlights',
+                    extractReasoningEntries(item).slice(0, 4),
+                    state.locale === 'zh' ? '暂无推理轨迹' : 'No reasoning trace'
+                )
+            );
+            detailGrid.appendChild(
+                buildTimelineSectionSimple(
+                    state.locale === 'zh' ? '工具调用' : 'Tool Calls',
+                    extractToolEntries(item).slice(0, 4),
+                    state.locale === 'zh' ? '暂无工具调用' : 'No tool calls'
+                )
+            );
+            detailGrid.appendChild(
+                buildTimelineSectionSimple(
+                    state.locale === 'zh' ? '执行记录' : 'Trade Signals',
+                    extractTradeEntries(item),
+                    state.locale === 'zh' ? '暂无交易执行' : 'No executions'
+                )
+            );
+            detailGrid.appendChild(
+                buildTimelineSectionSimple(
+                    state.locale === 'zh' ? '观测快照' : 'Observation',
+                    extractObservationEntry(item),
+                    state.locale === 'zh' ? '暂无观测' : 'No observation'
+                )
+            );
+
+            const diagnostics = buildTimelineDiagnostics(item);
+            if (diagnostics) {
+                detailGrid.appendChild(
+                    buildTimelineSectionSimple(
+                        diagnostics.title,
+                        diagnostics.items.map((entry) => ({
+                            badge: '',
+                            title: entry.label,
+                            body: entry.value,
+                            footer: '',
+                        })),
+                        state.locale === 'zh' ? '暂无诊断' : 'No diagnostics'
+                    )
+                );
+            }
+
+            card.appendChild(detailGrid);
             container.appendChild(card);
         });
     }
@@ -369,32 +633,372 @@
         return '';
     }
 
-    function renderTradesMini(container, trades) {
-        if (!trades || trades.length === 0) return;
-        trades.forEach((trade) => {
-            const row = document.createElement('div');
-            row.className = 'detail-grid__row';
-            const left = document.createElement('span');
-            renderLocalizedText(left, `${trade.side || 'NA'} ${trade.symbol || '-'}`);
-            const right = document.createElement('span');
-            right.textContent = String(trade.quantity ?? 0);
-            row.append(left, right);
-            container.appendChild(row);
+    function buildTimelineStatsRow(item) {
+        const metadata = item.metadata || {};
+        const rounds = metadata.reasoning_rounds || item.llm?.rounds || (metadata.reasoning_trace?.length ?? 0);
+        const toolCalls = metadata.tool_calls || metadata.tools || [];
+        const tradesCount = Array.isArray(item.trades) ? item.trades.length : 0;
+        const metrics = [
+            { label: t('timeline.metric.rounds'), value: rounds ? String(rounds).padStart(2, '0') : '00' },
+            { label: t('timeline.metric.tools'), value: String(Array.isArray(toolCalls) ? toolCalls.length : 0).padStart(2, '0') },
+            { label: t('timeline.metric.trades'), value: String(tradesCount).padStart(2, '0') },
+            { label: t('timeline.metric.risk'), value: (item.decision?.risk_level || metadata.risk_level || '--').toString().toUpperCase() },
+        ];
+
+        const row = document.createElement('div');
+        row.className = 'timeline-card__stats';
+        metrics.forEach((metric) => {
+            const tile = document.createElement('div');
+            tile.className = 'timeline-card__stat';
+            const label = document.createElement('span');
+            label.textContent = metric.label;
+            const value = document.createElement('strong');
+            value.textContent = metric.value;
+            tile.append(label, value);
+            row.appendChild(tile);
+        });
+        return row;
+    }
+
+    function buildTimelineList(entries, emptyText) {
+        const list = document.createElement('div');
+        list.className = 'timeline-list';
+        if (!entries || entries.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'timeline-list__empty';
+            empty.textContent = emptyText;
+            list.appendChild(empty);
+            return list;
+        }
+
+        entries.forEach((entry, index) => {
+            const item = document.createElement('div');
+            item.className = 'timeline-list__item';
+            const badge = entry.badge || String(index + 1).padStart(2, '0');
+            const badgeNode = document.createElement('span');
+            badgeNode.className = 'timeline-list__badge';
+            badgeNode.textContent = badge;
+            item.appendChild(badgeNode);
+
+            const content = document.createElement('div');
+            content.className = 'timeline-list__content';
+
+            if (entry.title) {
+                const titleNode = document.createElement('strong');
+                titleNode.className = 'timeline-list__title';
+                renderLocalizedText(titleNode, entry.title);
+                content.appendChild(titleNode);
+            }
+            if (entry.body) {
+                const bodyNode = document.createElement('div');
+                bodyNode.className = 'timeline-list__body';
+                renderLocalizedText(bodyNode, entry.body);
+                content.appendChild(bodyNode);
+            }
+            if (entry.footer) {
+                const footerNode = document.createElement('div');
+                footerNode.className = 'timeline-list__footer';
+                footerNode.textContent = entry.footer;
+                content.appendChild(footerNode);
+            }
+
+            item.appendChild(content);
+        list.appendChild(item);
+        });
+        return list;
+    }
+
+    function buildTimelineSectionSimple(title, entries, emptyText) {
+        const section = document.createElement('div');
+        section.className = 'timeline-card__section';
+
+        const heading = document.createElement('h4');
+        heading.className = 'timeline-card__section-title';
+        heading.textContent = title;
+        section.appendChild(heading);
+
+        const list = buildTimelineList(entries, emptyText);
+        section.appendChild(list);
+        return section;
+    }
+
+    function extractReasoningEntries(item) {
+        const metadata = item.metadata || {};
+        const reasoningTrace = Array.isArray(metadata.reasoning_trace)
+            ? metadata.reasoning_trace
+            : Array.isArray(metadata.reasoning_steps)
+              ? metadata.reasoning_steps
+              : [];
+        const steps = reasoningTrace.length ? reasoningTrace : Array.isArray(item.steps) ? item.steps : [];
+        let entries = steps.map((step, index) => {
+            const badgePrefix = state.locale === 'zh' ? '轮次 ' : 'R ';
+            const badge = `${badgePrefix}${String(index + 1).padStart(2, '0')}`;
+            const title = step.summary || step.thought || step.content || step.name || step.title || '-';
+            const body = step.observation || step.analysis || step.result || step.detail || '';
+            const footerParts = [];
+            if (step.tool) footerParts.push(step.tool);
+            if (step.action) footerParts.push(step.action);
+            if (step.status) footerParts.push(step.status);
+            return {
+                badge,
+                title,
+                body,
+                footer: footerParts.length ? footerParts.join(' · ').toUpperCase() : '',
+            };
+        });
+
+        if (!entries.length && item.chain?.nodes) {
+            const reasoningNodes = item.chain.nodes.filter((node) => node.type === 'reasoning');
+            if (reasoningNodes.length) {
+                entries = reasoningNodes.map((node, index) => {
+                    const badgePrefix = state.locale === 'zh' ? '链路 ' : 'CHAIN ';
+                    const badge = `${badgePrefix}${String(index + 1).padStart(2, '0')}`;
+                    return {
+                        badge,
+                        title: node.label || (state.locale === 'zh' ? '推理节点' : 'Reasoning Node'),
+                        body: node.detail || '',
+                        footer: state.locale === 'zh' ? '链路追踪' : 'CHAIN TRACE',
+                    };
+                });
+            }
+        }
+
+        if (!entries.length && item.summary) {
+            entries.push({
+                badge: state.locale === 'zh' ? '概要' : 'BRIEF',
+                title: item.summary,
+                body: metadata.analysis || metadata.reasoning_notes || '',
+                footer: '',
+            });
+        }
+
+        return entries;
+    }
+
+    function extractToolEntries(item) {
+        const metadata = item.metadata || {};
+        const toolCalls = Array.isArray(metadata.tool_calls)
+            ? metadata.tool_calls
+            : Array.isArray(metadata.tools)
+              ? metadata.tools
+              : [];
+        let entries = toolCalls.map((tool, index) => {
+            const badgePrefix = state.locale === 'zh' ? '工具 ' : 'T ';
+            const badge = `${badgePrefix}${String(index + 1).padStart(2, '0')}`;
+            const title = tool.name || tool.tool_name || tool.tool || tool.label || 'Tool';
+            const args = tool.arguments || tool.input || tool.detail || tool.payload;
+            const body = args ? (typeof args === 'object' ? JSON.stringify(args) : String(args)) : '';
+            const footerParts = [];
+            if (tool.result) footerParts.push(`RES:${tool.result}`);
+            if (tool.status) footerParts.push(tool.status);
+            return {
+                badge,
+                title,
+                body,
+                footer: footerParts.length ? footerParts.join(' · ').toUpperCase() : '',
+            };
+        });
+
+        if (!entries.length && item.chain?.nodes) {
+            const toolNodes = item.chain.nodes.filter((node) => node.type === 'tool');
+            if (toolNodes.length) {
+                entries = toolNodes.map((node, index) => {
+                    const badgePrefix = state.locale === 'zh' ? '工具 ' : 'TOOL ';
+                    const badge = `${badgePrefix}${String(index + 1).padStart(2, '0')}`;
+                    return {
+                        badge,
+                        title: node.label || 'Tool',
+                        body: node.detail || '',
+                        footer: state.locale === 'zh' ? '链路追踪' : 'CHAIN TRACE',
+                    };
+                });
+            }
+        }
+
+        const toolSummary = metadata.tool_summary || metadata.tools_used;
+        if (!entries.length && toolSummary) {
+            entries.push({
+                badge: state.locale === 'zh' ? '工具' : 'TOOLS',
+                title: toolSummary,
+                body: '',
+                footer: '',
+            });
+        }
+
+        return entries;
+    }
+
+    function extractTradeEntries(item) {
+        if (!Array.isArray(item.trades)) return [];
+        return item.trades.map((trade, index) => {
+            const badgePrefix = state.locale === 'zh' ? '交易 ' : 'S ';
+            const badge = `${badgePrefix}${String(index + 1).padStart(2, '0')}`;
+            const title = `${trade.side || ''} ${trade.symbol || ''}`.trim() || t('timeline.section.trades');
+            const body = `qty=${trade.quantity ?? 0} · ${trade.price ?? '-'}`;
+            const footer = trade.mode ? String(trade.mode).toUpperCase() : '';
+            return { badge, title, body, footer };
         });
     }
 
-    function renderStepsMini(container, steps) {
-        if (!steps || steps.length === 0) return;
-        steps.slice(0, 3).forEach((step) => {
-            const row = document.createElement('div');
-            row.className = 'detail-grid__row';
-            const nameSpan = document.createElement('span');
-            renderLocalizedText(nameSpan, step.name || step.action || '-');
-            const statusSpan = document.createElement('span');
-            statusSpan.textContent = step.status || '';
-            row.append(nameSpan, statusSpan);
-            container.appendChild(row);
-        });
+    function extractObservationEntry(item) {
+        const metadata = item.metadata || {};
+        const entries = [];
+        const badge = state.locale === 'zh' ? '观测' : 'OBS';
+        const primary = metadata.observation_summary || metadata.observation || '';
+        if (primary) {
+            entries.push({
+                badge,
+                title: t('timeline.section.observation'),
+                body: primary,
+                footer: '',
+            });
+        }
+
+        if (!entries.length && item.chain?.nodes) {
+            const observationNode = item.chain.nodes.find((node) => node.type === 'observation');
+            if (observationNode) {
+                entries.push({
+                    badge,
+                    title: observationNode.label || t('timeline.section.observation'),
+                    body: observationNode.detail || '',
+                    footer: state.locale === 'zh' ? '链路追踪' : 'CHAIN TRACE',
+                });
+            }
+        }
+
+        const marketSnapshot = metadata.market_snapshot || metadata.market || metadata.market_status;
+        if (marketSnapshot) {
+            entries.push({
+                badge,
+                title: state.locale === 'zh' ? '市场快照' : 'Market Snapshot',
+                body: formatMetaValue(marketSnapshot),
+                footer: '',
+            });
+        }
+
+        return entries;
+    }
+
+    function buildTimelineDiagnostics(item) {
+        const metadata = item.metadata || {};
+        const chain = item.chain || {};
+        const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
+        const reasoningDepth = metadata.reasoning_rounds || metadata.rounds || item.llm?.rounds || nodes.filter((node) => node.type === 'reasoning').length;
+        const toolCalls = Array.isArray(metadata.tool_calls)
+            ? metadata.tool_calls
+            : Array.isArray(metadata.tools)
+              ? metadata.tools
+              : [];
+        const toolNames = toolCalls
+            .map((tool) => tool.name || tool.tool_name || tool.tool || tool.label)
+            .filter(Boolean);
+        if (!toolNames.length && nodes.length) {
+            nodes
+                .filter((node) => node.type === 'tool')
+                .forEach((node) => {
+                    if (node.label) toolNames.push(node.label);
+                });
+        }
+
+        const diagnostics = [
+            {
+                zh: '决策动作',
+                en: 'Decision Action',
+                value: (item.decision?.action || 'UNKNOWN').toUpperCase(),
+            },
+            {
+                zh: '标的资产',
+                en: 'Target Asset',
+                value: item.decision?.symbol || '-',
+            },
+            {
+                zh: '风险等级',
+                en: 'Risk Tier',
+                value: (item.decision?.risk_level || '--').toString().toUpperCase(),
+            },
+            {
+                zh: '决策置信度',
+                en: 'Decision Confidence',
+                value:
+                    typeof item.decision?.confidence === 'number'
+                        ? formatPercent(item.decision.confidence)
+                        : '--',
+            },
+            {
+                zh: '推理轮次',
+                en: 'Reasoning Rounds',
+                value: reasoningDepth ? String(reasoningDepth).padStart(2, '0') : '00',
+            },
+            {
+                zh: '工具矩阵',
+                en: 'Tool Matrix',
+                value: toolNames.length ? toolNames.slice(0, 6).join(' · ') : '',
+            },
+            {
+                zh: '链节点数',
+                en: 'Chain Nodes',
+                value: nodes.length ? String(nodes.length).padStart(2, '0') : '00',
+            },
+        ];
+
+        const accountSnapshot = metadata.account_snapshot || metadata.account || metadata.portfolio_state;
+        if (accountSnapshot) {
+            diagnostics.push({
+                zh: '账户状态',
+                en: 'Account Status',
+                value: formatMetaValue(accountSnapshot),
+            });
+        }
+
+        const riskInsight = metadata.risk_assessment || metadata.risk_summary;
+        if (riskInsight) {
+            diagnostics.push({
+                zh: '风险解析',
+                en: 'Risk Insight',
+                value: formatMetaValue(riskInsight),
+            });
+        }
+
+        const strategyNotes = metadata.strategy_notes || metadata.strategy_brief;
+        if (strategyNotes) {
+            diagnostics.push({
+                zh: '策略提示',
+                en: 'Strategy Notes',
+                value: formatMetaValue(strategyNotes),
+            });
+        }
+
+        const extraEntries = Object.entries(metadata)
+            .filter(([key, value]) => {
+                if (IGNORED_METADATA_KEYS.has(key)) return false;
+                if (value == null) return false;
+                const serialized = formatMetaValue(value);
+                return serialized.length > 0;
+            })
+            .slice(0, 4)
+            .map(([key, value]) => ({
+                zh: formatMetaKey(key),
+                en: formatMetaKey(key),
+                value: formatMetaValue(value),
+            }));
+
+        diagnostics.push(...extraEntries);
+
+        const renderedDiagnostics = diagnostics
+            .map((entry) => ({
+                label: state.locale === 'zh' ? entry.zh : entry.en,
+                value: entry.value,
+            }))
+            .filter((entry) => entry.value && String(entry.value).trim().length);
+
+        if (!renderedDiagnostics.length) {
+            return null;
+        }
+
+        return {
+            title: state.locale === 'zh' ? '链路诊断矩阵' : 'Chain Diagnostics Matrix',
+            items: renderedDiagnostics,
+        };
     }
 
     function renderLatestInsight() {
@@ -592,6 +1196,150 @@
         });
     }
 
+    function renderChainConsole() {
+        const metricsContainer = document.getElementById('chain-metrics');
+        const reasoningContainer = document.getElementById('chain-reasoning');
+        const toolsContainer = document.getElementById('chain-tools');
+        if (!metricsContainer || !reasoningContainer || !toolsContainer) return;
+
+        metricsContainer.innerHTML = '';
+        reasoningContainer.innerHTML = '';
+        toolsContainer.innerHTML = '';
+
+        const chain = state.chain || { nodes: [], links: [] };
+        const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
+        const links = Array.isArray(chain.links) ? chain.links : [];
+
+        const plan = state.summary?.latest_plan || state.timeline?.[0] || null;
+        const metadata = (plan && plan.metadata) || {};
+        const reasoningTrace = Array.isArray(metadata.reasoning_trace)
+            ? metadata.reasoning_trace
+            : Array.isArray(metadata.reasoning_steps)
+              ? metadata.reasoning_steps
+              : [];
+        const toolCalls = Array.isArray(metadata.tool_calls)
+            ? metadata.tool_calls
+            : Array.isArray(metadata.tools)
+              ? metadata.tools
+              : [];
+        const decision = (plan && plan.decision) || {};
+
+        const rounds = plan?.llm?.rounds || reasoningTrace.length || nodes.filter((n) => n.type === 'reasoning').length;
+        const toolCount = toolCalls.length || nodes.filter((n) => n.type === 'tool').length;
+        const chainNodes = nodes.length;
+        const linkCount = links.length;
+        const confidence = typeof decision.confidence === 'number' ? decision.confidence : null;
+        const risk = decision.risk_level || metadata.risk_level || '';
+
+        const metrics = [
+            { label: t('chain.metrics.rounds'), value: rounds ? String(rounds).padStart(2, '0') : '00' },
+            { label: t('chain.metrics.tools'), value: String(toolCount).padStart(2, '0') },
+            { label: t('chain.metrics.nodes'), value: String(chainNodes).padStart(2, '0') },
+            { label: t('chain.metrics.links'), value: String(linkCount).padStart(2, '0') },
+            {
+                label: t('chain.metrics.confidence'),
+                value: confidence !== null ? formatPercent(confidence) : '--',
+            },
+            { label: t('chain.metrics.risk'), value: risk ? String(risk).toUpperCase() : '--' },
+        ];
+
+        metrics.forEach((metric) => {
+            const card = document.createElement('div');
+            card.className = 'chain-metric';
+            const label = document.createElement('span');
+            label.className = 'chain-metric__label';
+            label.textContent = metric.label;
+            const value = document.createElement('strong');
+            value.className = 'chain-metric__value';
+            value.textContent = metric.value;
+            card.append(label, value);
+            metricsContainer.appendChild(card);
+        });
+
+        const reasoningItems = reasoningTrace.length ? reasoningTrace : nodes.filter((node) => node.type === 'reasoning');
+        if (reasoningItems.length) {
+            reasoningItems.forEach((step, index) => {
+                const badgePrefix = state.locale === 'zh' ? '轮次 ' : 'ROUND ';
+                const badge = `${badgePrefix}${String(index + 1).padStart(2, '0')}`;
+                const item = document.createElement('div');
+                item.className = 'chain-console__item';
+                item.dataset.badge = badge;
+
+                const title = document.createElement('strong');
+                const primary = step.summary || step.thought || step.content || step.title || step.name || step.label || '-';
+                renderLocalizedText(title, primary);
+                item.appendChild(title);
+
+                const detail = step.observation || step.analysis || step.reason || step.result || step.detail || step.output;
+                if (detail) {
+                    const body = document.createElement('div');
+                    renderLocalizedText(body, detail);
+                    item.appendChild(body);
+                }
+
+                const footerParts = [];
+                if (step.tool) footerParts.push(step.tool);
+                if (step.action) footerParts.push(step.action);
+                if (step.status) footerParts.push(step.status);
+                if (footerParts.length) {
+                    const footer = document.createElement('div');
+                    footer.className = 'chain-console__item-footer';
+                    footer.textContent = footerParts.join(' · ').toUpperCase();
+                    item.appendChild(footer);
+                }
+
+                reasoningContainer.appendChild(item);
+            });
+        } else {
+            const empty = document.createElement('div');
+            empty.className = 'chain-console__empty';
+            empty.textContent = t('chain.section.empty');
+            reasoningContainer.appendChild(empty);
+        }
+
+        const toolItems = toolCalls.length ? toolCalls : nodes.filter((node) => node.type === 'tool');
+        if (toolItems.length) {
+            toolItems.forEach((tool, index) => {
+                const badgePrefix = state.locale === 'zh' ? '工具 ' : 'TOOL ';
+                const badge = `${badgePrefix}${String(index + 1).padStart(2, '0')}`;
+                const item = document.createElement('div');
+                item.className = 'chain-console__item';
+                item.dataset.badge = badge;
+
+                const title = document.createElement('strong');
+                const name = tool.name || tool.tool_name || tool.tool || tool.label || 'Tool';
+                renderLocalizedText(title, name);
+                item.appendChild(title);
+
+                const detail = tool.arguments || tool.input || tool.detail || tool.payload;
+                if (detail) {
+                    const body = document.createElement('div');
+                    const serialized = typeof detail === 'object' ? JSON.stringify(detail) : String(detail);
+                    renderLocalizedText(body, serialized);
+                    item.appendChild(body);
+                }
+
+                const footerParts = [];
+                if (tool.result) footerParts.push(`RES:${tool.result}`);
+                if (tool.status) footerParts.push(tool.status);
+                if (footerParts.length) {
+                    const footer = document.createElement('div');
+                    footer.className = 'chain-console__item-footer';
+                    footer.textContent = footerParts.join(' · ').toUpperCase();
+                    item.appendChild(footer);
+                }
+
+                toolsContainer.appendChild(item);
+            });
+        } else {
+            const empty = document.createElement('div');
+            empty.className = 'chain-console__empty';
+            empty.textContent = t('chain.section.empty');
+            toolsContainer.appendChild(empty);
+        }
+
+    }
+
     function renderChain() {
         const container = document.getElementById('chain-scene');
         if (!container) return;
@@ -684,8 +1432,40 @@
         const raycaster = new THREE.Raycaster();
         const pointer = new THREE.Vector2();
 
+        function positionTooltip(localX, localY) {
+            if (!state.tooltip) return;
+            const rect = container.getBoundingClientRect();
+            const tooltipWidth = state.tooltip.offsetWidth || 180;
+            const tooltipHeight = state.tooltip.offsetHeight || 96;
+            const margin = 18;
+
+            let x = localX + margin;
+            let y = localY - tooltipHeight - margin;
+
+            if (y < margin) {
+                y = localY + margin;
+            }
+
+            if (x + tooltipWidth > rect.width - margin) {
+                x = rect.width - tooltipWidth - margin;
+            }
+
+            if (x < margin) {
+                x = margin;
+            }
+
+            if (y + tooltipHeight > rect.height - margin) {
+                y = rect.height - tooltipHeight - margin;
+            }
+
+            state.tooltip.style.left = `${x}px`;
+            state.tooltip.style.top = `${y}px`;
+        }
+
+        state.tooltipPositioner = positionTooltip;
+
         function onPointerMove(event) {
-            const rect = renderer.domElement.getBoundingClientRect();
+            const rect = container.getBoundingClientRect();
             pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
             pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
             raycaster.setFromCamera(pointer, camera);
@@ -693,16 +1473,32 @@
             if (intersects.length > 0) {
                 const { label, detail } = intersects[0].object.userData;
                 const raw = detail ? `${label}: ${detail}` : label || t('tooltip.default');
-                tooltip.style.left = `${event.clientX - rect.left}px`;
-                tooltip.style.top = `${event.clientY - rect.top}px`;
+                const localX = event.clientX - rect.left;
+                const localY = event.clientY - rect.top;
+                state.lastPointer = { x: localX, y: localY };
                 tooltip.style.opacity = '1';
+                positionTooltip(localX, localY);
                 setTooltipText(raw);
             } else {
                 tooltip.style.opacity = '0';
+                state.lastPointer = null;
             }
         }
 
+        if (state.chainPointerHandler) {
+            container.removeEventListener('mousemove', state.chainPointerHandler);
+        }
+        if (state.chainLeaveHandler) {
+            container.removeEventListener('mouseleave', state.chainLeaveHandler);
+        }
         container.addEventListener('mousemove', onPointerMove);
+        const onPointerLeave = () => {
+            tooltip.style.opacity = '0';
+            state.lastPointer = null;
+        };
+        container.addEventListener('mouseleave', onPointerLeave);
+        state.chainPointerHandler = onPointerMove;
+        state.chainLeaveHandler = onPointerLeave;
 
         function animate() {
             state.animationFrame = requestAnimationFrame(animate);
@@ -724,9 +1520,9 @@
     function setTooltipText(rawText) {
         if (!state.tooltip) return;
         state.tooltip.dataset.source = rawText;
-        if (state.locale === 'zh') {
+        if (state.locale === 'zh' || !needsTranslation(rawText)) {
             state.tooltip.textContent = rawText;
-            state.tooltip.dataset.lang = 'zh';
+            state.tooltip.dataset.lang = state.locale;
             return;
         }
         state.tooltip.textContent = t('translation.loading');
@@ -735,6 +1531,9 @@
             if (state.tooltip && state.tooltip.dataset.source === rawText) {
                 state.tooltip.textContent = translated;
                 state.tooltip.dataset.lang = state.locale;
+                if (state.tooltipPositioner && state.lastPointer) {
+                    state.tooltipPositioner(state.lastPointer.x, state.lastPointer.y);
+                }
             }
         });
     }
@@ -747,14 +1546,17 @@
             element.textContent = '';
             return;
         }
-        if (state.locale === 'zh') {
+        if (state.locale === 'zh' || !needsTranslation(source)) {
             element.textContent = source;
+            element.dataset.lang = state.locale;
             return;
         }
         element.textContent = t('translation.loading');
+        element.dataset.lang = state.locale;
         localizeText(source).then((translated) => {
             if (element.dataset.source === source) {
                 element.textContent = translated;
+                element.dataset.lang = state.locale;
             }
         });
     }
@@ -767,13 +1569,21 @@
         if (state.locale === 'zh') {
             element.innerHTML = html;
             element.dataset.source = plain;
+            element.dataset.lang = 'zh';
             return;
         }
         element.dataset.source = plain;
+        if (!needsTranslation(plain)) {
+            element.innerHTML = html;
+            element.dataset.lang = state.locale;
+            return;
+        }
         element.textContent = t('translation.loading');
+        element.dataset.lang = state.locale;
         localizeText(plain).then((translated) => {
             if (element.dataset.source === plain) {
                 element.textContent = translated;
+                element.dataset.lang = state.locale;
             }
         });
     }
@@ -785,7 +1595,11 @@
         }
         const key = `${text}::${state.locale}`;
         if (state.translationCache.has(key)) {
-            return Promise.resolve(state.translationCache.get(key));
+            const cached = state.translationCache.get(key);
+            if (state.translationCache.get(`${key}::fallback`)) {
+                return Promise.resolve(text);
+            }
+            return Promise.resolve(cached);
         }
         if (state.pendingTranslations.has(key)) {
             return state.pendingTranslations.get(key);
@@ -799,13 +1613,34 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
         })
-            .then((resp) => resp.json())
+            .then(async (resp) => {
+                if (!resp.ok) {
+                    return { translation: text, fallback: true };
+                }
+                try {
+                    const data = await resp.json();
+                    return {
+                        translation: data.translation ?? text,
+                        fallback: Boolean(data.fallback),
+                    };
+                } catch (err) {
+                    return { translation: text, fallback: true };
+                }
+            })
             .then((data) => {
                 const result = data.translation || text;
                 state.translationCache.set(key, result);
+                if (data.fallback) {
+                    state.translationCache.set(`${key}::fallback`, true);
+                }
                 return result;
             })
-            .catch(() => text)
+            .catch(() => {
+                const fallback = t('translation.error');
+                state.translationCache.set(key, fallback);
+                state.translationCache.set(`${key}::fallback`, true);
+                return fallback;
+            })
             .finally(() => {
                 state.pendingTranslations.delete(key);
             });

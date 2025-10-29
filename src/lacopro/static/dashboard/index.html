@@ -1,79 +1,170 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>LacoPro · Agent 控制中枢</title>
+    <title>LacoPro · Agent Command Center</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@300;400;600&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="./styles.css" />
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' x2='1' y1='0' y2='1'%3E%3Cstop offset='0' stop-color='%236fffe9'/%3E%3Cstop offset='1' stop-color='%2359b7ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%23050810'/%3E%3Cpath d='M20 20h8l4 6 4-6h8l-8 12 8 12h-8l-4-6-4 6h-8l8-12z' fill='url(%23g)'/%3E%3C/svg%3E" />
 </head>
-<body>
-    <div class="nebula" aria-hidden="true"></div>
+<body class="terminal-theme is-booting">
+    <div class="boot-loader" id="boot-loader" aria-live="polite">
+        <div class="boot-loader__glow" aria-hidden="true"></div>
+        <div class="boot-loader__scan" aria-hidden="true"></div>
+        <div class="boot-loader__content">
+            <span class="boot-loader__label">LacoPro Neural Terminal</span>
+            <span class="boot-loader__status" data-boot-text="initializing">Initializing cognition stream...</span>
+        </div>
+    </div>
+
+    <div class="terminal-background terminal-background--grid" aria-hidden="true"></div>
+    <div class="terminal-background terminal-background--glow" aria-hidden="true"></div>
+    <div class="terminal-background terminal-background--noise" aria-hidden="true"></div>
+    <div class="terminal-background terminal-background--scanlines" aria-hidden="true"></div>
+
     <div class="language-switch" id="language-switch">
         <span class="language-switch__indicator">
-            <span class="language-switch__option is-active" data-lang="zh">中文</span>
+            <span class="language-switch__option" data-lang="zh">中文</span>
             <span>｜</span>
             <span class="language-switch__option" data-lang="en">EN</span>
         </span>
     </div>
 
-    <header class="hero">
+    <header class="hero hero--terminal">
         <div class="hero__badge" data-i18n="hero.badge">LacoPro · Autonomous Trading Intelligence</div>
-        <h1 class="hero__title" data-i18n="hero.title">Agent 指挥舱</h1>
-        <p class="hero__subtitle" data-i18n="hero.subtitle">实时洞察 AI 投资体的推理链路、资产脉动与风险态势</p>
+        <h1 class="hero__title"><span class="hero__title-text" data-i18n="hero.title">Agent Command Center</span></h1>
+        <p class="hero__subtitle" data-i18n="hero.subtitle">Real-time visibility into AI trading cognition, portfolio pulse, and risk posture</p>
+        <div class="hero__divider" aria-hidden="true"></div>
+        <div class="hero__meta" aria-hidden="true">
+            <span class="hero__meta-led"></span>
+            <span class="hero__meta-text">LACOPRO // TERMINAL MODE</span>
+        </div>
     </header>
 
-    <main class="grid">
-        <section class="panel panel--metrics" id="overview-panel">
-            <h2 class="panel__title" data-i18n="panel.metrics.title">核心指标</h2>
-            <div class="metrics" id="core-metrics">
-                <!-- Filled by app.js -->
-            </div>
-            <div class="meta">
-                <div class="meta__item"><span data-i18n="meta.model">当前模型</span><strong id="active-model">-</strong></div>
-                <div class="meta__item"><span data-i18n="meta.confidence">平均信心</span><strong id="avg-confidence">-</strong></div>
-                <div class="meta__item"><span data-i18n="meta.snapshot">最新快照</span><strong id="snapshot-time">-</strong></div>
-            </div>
-        </section>
-
-        <section class="panel panel--scene">
-            <h2 class="panel__title" data-i18n="panel.chain.title">链式推理全景</h2>
-            <p class="panel__caption" data-i18n="panel.chain.caption">每一次决策都包含多轮思考与工具协同</p>
-            <div id="chain-scene" class="scene"></div>
-        </section>
-
-        <section class="panel panel--charts">
-            <h2 class="panel__title" data-i18n="panel.charts.title">资产与风控监测</h2>
-            <div class="charts">
-                <div class="chart" id="equity-chart"></div>
-                <div class="chart" id="distribution-chart"></div>
-                <div class="chart" id="alerts-chart"></div>
-            </div>
-        </section>
-
-        <section class="panel panel--timeline">
-            <h2 class="panel__title" data-i18n="panel.timeline.title">推理时间轴</h2>
-            <div class="timeline" id="timeline"></div>
-        </section>
-
-        <section class="panel panel--insight">
-            <h2 class="panel__title" data-i18n="panel.insight.title">最新决策洞察</h2>
-            <div class="insight" id="latest-insight">
-                <div class="insight__header">
-                    <span class="badge" id="latest-action">-</span>
-                    <span id="latest-model"></span>
-                    <span id="latest-time"></span>
+    <main class="terminal-grid">
+        <section class="panel terminal-panel panel--metrics" id="overview-panel">
+            <header class="terminal-panel__header">
+                <div class="terminal-panel__lights">
+                    <span class="terminal-panel__led terminal-panel__led--green"></span>
+                    <span class="terminal-panel__led terminal-panel__led--amber"></span>
+                    <span class="terminal-panel__led terminal-panel__led--red"></span>
                 </div>
-                <p class="insight__summary" id="latest-summary">暂无决策</p>
-                <div class="insight__details" id="latest-details"></div>
+                <span class="terminal-panel__title panel__title" data-i18n="panel.metrics.title">Core Metrics</span>
+                <span class="terminal-panel__code">SYS://CORE</span>
+            </header>
+            <div class="terminal-panel__body">
+                <div class="metrics" id="core-metrics"></div>
+                <div class="meta">
+                    <div class="meta__item"><span data-i18n="meta.model">Active Model</span><strong id="active-model">-</strong></div>
+                    <div class="meta__item"><span data-i18n="meta.confidence">Avg. Confidence</span><strong id="avg-confidence">-</strong></div>
+                    <div class="meta__item"><span data-i18n="meta.snapshot">Last Snapshot</span><strong id="snapshot-time">-</strong></div>
+                </div>
             </div>
         </section>
 
-        <footer class="footer">
-            <p data-i18n="footer.caption">构建于 LacoPro Core · 多轮推理 · Function Calling · 三层记忆系统</p>
+        <section class="panel terminal-panel panel--scene">
+            <header class="terminal-panel__header">
+                <div class="terminal-panel__lights">
+                    <span class="terminal-panel__led terminal-panel__led--green"></span>
+                    <span class="terminal-panel__led terminal-panel__led--amber"></span>
+                </div>
+                <span class="terminal-panel__title panel__title" data-i18n="panel.chain.title">Reasoning Constellation</span>
+                <span class="terminal-panel__code">VIS://CHAIN</span>
+            </header>
+            <div class="terminal-panel__body">
+                <p class="panel__caption" data-i18n="panel.chain.caption">Every decision reveals multi-round thinking and tool orchestration</p>
+                <div class="chain-module">
+                    <div id="chain-scene" class="scene"></div>
+                    <div class="chain-console">
+                    <div class="chain-console__metrics" id="chain-metrics"></div>
+                    <div class="chain-console__grid">
+                            <section class="chain-console__section">
+                                <header class="chain-console__title" data-i18n="chain.section.reasoning">推理轨迹回放</header>
+                                <div class="chain-console__list" id="chain-reasoning"></div>
+                            </section>
+                            <section class="chain-console__section">
+                                <header class="chain-console__title" data-i18n="chain.section.tools">工具信号板</header>
+                                <div class="chain-console__list" id="chain-tools"></div>
+                            </section>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="panel terminal-panel panel--charts">
+            <header class="terminal-panel__header">
+                <div class="terminal-panel__lights">
+                    <span class="terminal-panel__led terminal-panel__led--green"></span>
+                </div>
+                <span class="terminal-panel__title panel__title" data-i18n="panel.charts.title">Portfolio & Risk Monitoring</span>
+                <span class="terminal-panel__code">DAT://MON</span>
+            </header>
+            <div class="terminal-panel__body">
+                <div class="charts">
+                    <div class="chart" id="equity-chart"></div>
+                    <div class="chart" id="distribution-chart"></div>
+                    <div class="chart" id="alerts-chart"></div>
+                </div>
+            </div>
+        </section>
+
+        <section class="panel terminal-panel panel--timeline">
+            <header class="terminal-panel__header">
+                <div class="terminal-panel__lights">
+                    <span class="terminal-panel__led terminal-panel__led--green"></span>
+                    <span class="terminal-panel__led terminal-panel__led--amber"></span>
+                </div>
+                <span class="terminal-panel__title panel__title" data-i18n="panel.timeline.title">Reasoning Timeline</span>
+                <span class="terminal-panel__code">LOG://TRACE</span>
+            </header>
+            <div class="terminal-panel__body">
+                <div class="timeline" id="timeline"></div>
+            </div>
+        </section>
+
+        <section class="panel terminal-panel panel--insight">
+            <header class="terminal-panel__header">
+                <div class="terminal-panel__lights">
+                    <span class="terminal-panel__led terminal-panel__led--green"></span>
+                    <span class="terminal-panel__led terminal-panel__led--amber"></span>
+                    <span class="terminal-panel__led terminal-panel__led--red"></span>
+                </div>
+                <span class="terminal-panel__title panel__title" data-i18n="panel.insight.title">Latest Insight</span>
+                <span class="terminal-panel__code">INS://DEEP</span>
+            </header>
+            <div class="terminal-panel__body">
+                <div class="insight" id="latest-insight">
+                    <div class="insight__header">
+                        <span class="badge" id="latest-action">-</span>
+                        <span id="latest-model"></span>
+                        <span id="latest-time"></span>
+                    </div>
+                    <p class="insight__summary" id="latest-summary">Awaiting decision</p>
+                    <div class="insight__details" id="latest-details"></div>
+                </div>
+            </div>
+        </section>
+
+        <section class="panel community-panel">
+            <div class="community-links">
+                <span class="community-links__label" data-i18n="footer.community.title">Community Channels</span>
+                <a class="community-links__item" href="https://t.me/Laco_ai" target="_blank" rel="noopener noreferrer">
+                    <span class="community-links__icon">✦</span>
+                    <span data-i18n="footer.community.telegram">Telegram Group</span>
+                </a>
+                <a class="community-links__item" href="https://x.com/ai_Laco" target="_blank" rel="noopener noreferrer">
+                    <span class="community-links__icon">✦</span>
+                    <span data-i18n="footer.community.twitter">Follow on X</span>
+                </a>
+            </div>
+        </section>
+
+        <footer class="footer terminal-footer">
+            <p data-i18n="footer.caption">Powered by LacoPro Core · Multi-round Reasoning · Function Calling · Tri-Layer Memory</p>
             <p data-i18n="footer.copyright">Copyright © <span id="foot-year"></span> LacoPro</p>
         </footer>
     </main>
