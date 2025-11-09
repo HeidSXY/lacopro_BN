@@ -224,6 +224,18 @@ class EnhancedLLMReasoner(Reasoner):
             # 🚀 集成DecisionEnhancer：诊断和方案生成
             if self._database:
                 try:
+                    # 首先保存交易计划到数据库以获得decision_id
+                    # （这里我们使用trading_plan的ID作为decision_id）
+                    plan_record = await self._database.log_trading_plan(
+                        summary=trading_plan.summary,
+                        plan=trading_plan.to_dict(),
+                        source_event_id=observation.event.event_id,
+                    )
+                    decision_id = plan_record.id
+
+                    # 将decision_id添加到final_decision，供enhance_decision使用
+                    final_decision_with_id = {**final_decision, "id": decision_id}
+
                     enhancer = DecisionEnhancer(
                         llm_client=self,
                         database=self._database
@@ -233,7 +245,7 @@ class EnhancedLLMReasoner(Reasoner):
                     portfolio_state = initial_context.get("portfolio_context", {})
 
                     enhanced_decision = await enhancer.enhance_decision(
-                        decision=final_decision,
+                        decision=final_decision_with_id,
                         market_state=market_state,
                         portfolio_state=portfolio_state
                     )
@@ -241,7 +253,9 @@ class EnhancedLLMReasoner(Reasoner):
                     logger.info(
                         "decision_enhancement.completed",
                         conversation_id=conversation_id,
-                        enhanced=True
+                        enhanced=True,
+                        decision_id=decision_id,
+                        proposals_count=3
                     )
                 except Exception as exc:
                     logger.warning(

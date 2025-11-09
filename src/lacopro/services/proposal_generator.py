@@ -38,6 +38,13 @@ class ProposalGenerator:
         """
 
         try:
+            # 格式化cash_ratio，处理可能为字符串的情况
+            cash_ratio_value = portfolio_state.get('cash_ratio', 'N/A')
+            if isinstance(cash_ratio_value, (int, float)):
+                cash_ratio_str = f"{cash_ratio_value:.1%}"
+            else:
+                cash_ratio_str = str(cash_ratio_value)
+
             prompt = f"""
 【当前市场状态】
 - 主资产: BTC, 价格: ${market_state.get('btc_price', 'N/A')}
@@ -49,7 +56,7 @@ class ProposalGenerator:
 - 总权益: ${portfolio_state.get('total_equity', 'N/A')}
 - BTC持仓: {portfolio_state.get('btc_position', 'N/A')} BTC
 - 现金: ${portfolio_state.get('cash', 'N/A')}
-- 现金占比: {portfolio_state.get('cash_ratio', 'N/A'):.1%}
+- 现金占比: {cash_ratio_str}
 - 浮盈亏: {portfolio_state.get('pnl', 'N/A')}
 
 请为我生成{num_proposals}个**完全不同思路**的决策方案。
