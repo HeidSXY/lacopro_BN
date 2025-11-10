@@ -21,10 +21,10 @@ SUPPORTED_MODELS = {
         "supports_function_calling": True,
         "is_default": True
     },
-    "grok-4-fast": {
-        "name": "grok-4-fast",
+    "grok-4-fast-reasoning": {
+        "name": "grok-4-fast-reasoning",
         "provider": "yunwu",
-        "description": "Grok 4 Fast (云雾AI) - 超快响应",
+        "description": "Grok 4 Fast Reasoning (云雾AI) - 超快响应推理",
         "max_tokens": 8192,
         "temperature": 0.7,
         "supports_function_calling": True,
