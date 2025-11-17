@@ -124,8 +124,8 @@ async def start_live_trading():
     )
     
     scheduler = SchedulerService(orchestrator.queue)
-    # 每30分钟执行一次tick检查
-    scheduler.schedule_tick(1800, payload={"note": "live trading tick every 30min"})
+    # 每6小时执行一次tick检查
+    scheduler.schedule_tick(21600, payload={"note": "live trading tick every 6hours"})
     scheduler.start()
 
     # 初始化Laco聊天机器人
