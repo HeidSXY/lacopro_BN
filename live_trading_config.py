@@ -152,7 +152,7 @@ async def start_live_trading():
 
     logger.info("live_trading.system_ready",
                trading_mode=trading_tool.mode.value,
-               tick_interval="30min",
+               tick_interval="6hours",
                telegram_commands_enabled=True)
 
     try:
