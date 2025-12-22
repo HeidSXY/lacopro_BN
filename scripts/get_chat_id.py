@@ -1,14 +1,31 @@
 #!/usr/bin/env python3
-"""临时脚本：获取所有群组的chat_id"""
+"""
+临时脚本：获取所有群组的chat_id
 
+使用方法:
+1. 设置环境变量: export TELEGRAM_BOT_TOKEN="your_token_here"
+2. 运行脚本: python scripts/get_chat_id.py
+"""
+
+import os
+import sys
 import requests
-import json
 
-BOT_TOKEN = "***REDACTED_TOKEN***"
+def get_bot_token():
+    """从环境变量获取Bot Token"""
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    if not token:
+        print("❌ 错误: 未设置 TELEGRAM_BOT_TOKEN 环境变量")
+        print("\n使用方法:")
+        print("  export TELEGRAM_BOT_TOKEN='your_token_here'")
+        print("  python scripts/get_chat_id.py")
+        sys.exit(1)
+    return token
 
 def get_updates():
     """获取所有updates"""
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
+    bot_token = get_bot_token()
+    url = f"https://api.telegram.org/bot{bot_token}/getUpdates"
     response = requests.get(url, params={"timeout": 1})
     data = response.json()
 
