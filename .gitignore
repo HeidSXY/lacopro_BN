@@ -1,4 +1,10 @@
+# ==========================================
+# LacoPro - AI Investment System
+# ==========================================
+
+# ------------------------------------------
 # Python
+# ------------------------------------------
 __pycache__/
 *.py[cod]
 *$py.class
@@ -20,21 +26,39 @@ wheels/
 .installed.cfg
 *.egg
 MANIFEST
+pip-log.txt
+pip-delete-this-directory.txt
 
+# ------------------------------------------
 # Virtual Environment
+# ------------------------------------------
 .venv/
 venv/
 ENV/
 env/
+.python-version
+Pipfile.lock
 
-# IDE
+# ------------------------------------------
+# IDE & Editors
+# ------------------------------------------
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
+*.sublime-project
+*.sublime-workspace
+.project
+.pydevproject
+.settings/
+*.tmproj
+*.esproj
+nbproject/
 
-# OS
+# ------------------------------------------
+# OS Generated
+# ------------------------------------------
 .DS_Store
 .DS_Store?
 ._*
@@ -42,34 +66,115 @@ env/
 .Trashes
 ehthumbs.db
 Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
 
+# ------------------------------------------
 # Database
+# ------------------------------------------
 *.db
 *.sqlite
 *.sqlite3
+*.db-journal
+*.db-shm
+*.db-wal
 
+# ------------------------------------------
 # Logs
+# ------------------------------------------
 *.log
 logs/
+log/
+*.log.*
 
-# Cache
+# ------------------------------------------
+# Testing & Coverage
+# ------------------------------------------
 .pytest_cache/
 .coverage
+.coverage.*
 htmlcov/
 .tox/
-.cache
+.nox/
+.cache/
 nosetests.xml
 coverage.xml
 *.cover
+*.py,cover
 .hypothesis/
+.benchmarks/
+junit.xml
+test-results/
 
-# Environment variables
+# ------------------------------------------
+# Environment Variables & Secrets
+# ------------------------------------------
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
+*.pem
+*.key
+*_secret*
+*_credentials*
+secrets/
 
-# Temporary files
+# ------------------------------------------
+# Temporary Files
+# ------------------------------------------
 *.tmp
 *.temp
+*.bak
+*.backup
+*.orig
+tmp/
+temp/
+.cache/
+
+# ------------------------------------------
+# Jupyter Notebooks
+# ------------------------------------------
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# ------------------------------------------
+# mypy / Type Checking
+# ------------------------------------------
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyre/
+.pytype/
+
+# ------------------------------------------
+# Rust (if any Rust components)
+# ------------------------------------------
+target/
+Cargo.lock
+**/*.rs.bk
+
+# ------------------------------------------
+# Node.js (if any JS components)
+# ------------------------------------------
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+package-lock.json
+yarn.lock
+
+# ------------------------------------------
+# Documentation Build
+# ------------------------------------------
+docs/_build/
+site/
+.mkdocs/
+
+# ------------------------------------------
+# Project Specific
+# ------------------------------------------
+# Local config files (use .example versions)
+live_trading_config.py
+src/lacopro/config/.env
+
+# Archives in docs (keep for history but don't need in git)
+docs/archive/*.tar.gz

@@ -81,54 +81,128 @@ sudo journalctl -u lacopro-trading -f | grep -E 'trading_state|paused|resumed'
 
 ```
 lacopro/
-├── README.md                          # 项目文档
-├── live_trading_config.py             # 生产环境配置（主入口）
-├── deploy_complete_features.sh        # 部署脚本
-├── pyproject.toml                     # Python项目配置
+├── README.md                           # 项目说明文档
+├── pyproject.toml                      # Python项目配置和依赖
+├── .gitignore                          # Git忽略规则
 │
-├── src/lacopro/                       # 核心代码
-│   ├── agent/                         # AI Agent核心
-│   │   ├── orchestrator.py            # 编排器
-│   │   ├── enhanced_llm_reasoner.py   # LLM推理器
-│   │   ├── memory_system.py           # 三层记忆系统
-│   │   ├── decision_summarizer.py     # 智能摘要生成
-│   │   ├── context.py                 # 上下文构建
-│   │   ├── trading_state.py           # 全局状态管理
-│   │   └── tools_registry.py          # 工具注册表
+├── src/lacopro/                        # 核心源代码
+│   ├── agent/                          # AI Agent核心模块
+│   │   ├── orchestrator.py             # 交易编排器（核心调度）
+│   │   ├── enhanced_llm_reasoner.py    # 增强LLM推理器
+│   │   ├── llm_reasoner.py             # 基础LLM推理器
+│   │   ├── function_calling.py         # Function Calling实现
+│   │   ├── memory_system.py            # 三层记忆系统
+│   │   ├── decision_summarizer.py      # 智能摘要生成
+│   │   ├── context.py                  # 上下文构建器
+│   │   ├── conversation_manager.py     # 对话管理
+│   │   ├── trading_state.py            # 全局状态管理
+│   │   ├── safety_guards.py            # 安全防护
+│   │   ├── tool_executor.py            # 工具执行器
+│   │   ├── tools_registry.py           # 工具注册表
+│   │   ├── events.py                   # 事件定义
+│   │   ├── prompt_templates.py         # Prompt模板
+│   │   └── reasoner.py                 # 推理基类
 │   │
-│   ├── tools/                         # 交易工具
-│   │   ├── market_data_tool.py        # 市场数据
-│   │   ├── portfolio_tool.py          # 投资组合
-│   │   └── trading_tool.py            # 交易执行
+│   ├── tools/                          # 交易工具集
+│   │   ├── base.py                     # 工具基类
+│   │   ├── market_data_tool.py         # 市场数据工具
+│   │   ├── portfolio_tool.py           # 投资组合工具
+│   │   └── trading_tool.py             # 交易执行工具
 │   │
-│   ├── services/                      # 服务层
-│   │   └── scheduler.py               # 调度服务
+│   ├── services/                       # 业务服务层
+│   │   ├── scheduler.py                # 定时调度服务
+│   │   ├── dashboard_service.py        # Dashboard服务
+│   │   ├── decision_enhancement.py     # 决策增强服务
+│   │   ├── decision_diagnostic.py      # 决策诊断服务
+│   │   ├── proposal_generator.py       # 提案生成器
+│   │   ├── risk_service.py             # 风险服务
+│   │   ├── translation_service.py      # 翻译服务
+│   │   └── listeners/                  # 事件监听器
 │   │
-│   ├── notifications/                 # 通知系统
-│   │   └── telegram_commands.py       # Telegram命令
+│   ├── notifications/                  # 通知系统
+│   │   ├── telegram.py                 # Telegram通知
+│   │   ├── telegram_commands.py        # Telegram命令处理
+│   │   ├── telegram_formatter.py       # 消息格式化
+│   │   └── base.py                     # 通知基类
 │   │
-│   └── memory/                        # 数据存储
-│       └── store.py                   # 内存存储
+│   ├── analysis/                       # 分析模块
+│   │   ├── analyst_agent.py            # 分析Agent
+│   │   ├── market_analyzer.py          # 市场分析器
+│   │   ├── coin_researcher.py          # 币种研究
+│   │   └── brief_formatter.py          # 简报格式化
+│   │
+│   ├── risk/                           # 风险管理
+│   │   ├── engine.py                   # 风险引擎
+│   │   ├── models.py                   # 风险模型
+│   │   └── rules.py                    # 风险规则
+│   │
+│   ├── memory/                         # 数据存储
+│   │   ├── store.py                    # 内存存储
+│   │   └── models.py                   # 数据模型
+│   │
+│   ├── data/                           # 数据服务
+│   │   └── ashare_market_data_client.py # A股数据客户端
+│   │
+│   ├── laco_chatbot/                   # Laco聊天机器人
+│   │   ├── agent.py                    # 聊天Agent
+│   │   ├── laco_personality.py         # 人格定义
+│   │   ├── conversation_context.py     # 对话上下文
+│   │   ├── session_manager.py          # 会话管理
+│   │   ├── readonly_tools.py           # 只读工具
+│   │   └── ...                         # 其他组件
+│   │
+│   ├── api/                            # REST API
+│   │   ├── app.py                      # FastAPI应用
+│   │   ├── routers/                    # API路由
+│   │   └── schemas/                    # 数据Schema
+│   │
+│   ├── config/                         # 配置管理
+│   │   ├── settings.py                 # 配置定义
+│   │   ├── model_manager.py            # 模型管理
+│   │   └── logging.py                  # 日志配置
+│   │
+│   └── static/                         # 静态资源
+│       └── dashboard/                  # Dashboard前端
 │
-├── docs/                              # 文档目录
-│   ├── TELEGRAM_SETUP.md              # Telegram配置指南
-│   ├── architecture.md                # 系统架构
-│   ├── progress-log.md                # 开发进度
-│   ├── todo.md                        # 待办事项
-│   └── archive/                       # 归档文件
-│       ├── implementation-reports/    # 实现报告
-│       └── guides/                    # 指南文档
+├── docs/                               # 项目文档
+│   ├── architecture.md                 # 系统架构设计
+│   ├── deployment-guide.md             # 部署指南
+│   ├── DEPLOY_NOW.md                   # 快速部署说明
+│   ├── TELEGRAM_SETUP.md               # Telegram配置
+│   ├── futures-trading-capability-design.md  # 合约交易设计
+│   ├── laco-code-review.md             # 代码审查记录
+│   ├── progress-log.md                 # 开发进度日志
+│   ├── todo.md                         # 待办事项
+│   └── archive/                        # 历史归档
+│       ├── implementation-reports/     # 实现报告
+│       └── guides/                     # 指南文档
 │
-├── examples/                          # 示例代码
-│   ├── monitoring/                    # 监控工具
-│   └── *_demo.py                      # 各类演示
+├── scripts/                            # 脚本工具
+│   ├── deploy/                         # 部署脚本
+│   │   ├── deploy_complete_features.sh # 完整功能部署
+│   │   ├── deploy_update.sh            # 更新部署
+│   │   ├── restart_lacopro.sh          # 重启服务
+│   │   └── ...                         # 其他部署脚本
+│   ├── deploy_laco.sh                  # 主部署脚本
+│   ├── start_with_laco.py              # 启动脚本
+│   ├── test_llm_apis.py                # LLM API测试
+│   └── deprecated/                     # 已废弃脚本
 │
-├── scripts/                           # 脚本工具
-│   └── deprecated/                    # 已废弃脚本
+├── examples/                           # 示例代码
+│   ├── monitoring/                     # 监控工具
+│   │   ├── live_monitor.py             # 实时监控
+│   │   ├── monitor_dashboard.py        # 监控面板
+│   │   └── quick_status.py             # 快速状态
+│   ├── *_demo.py                       # 功能演示
+│   └── *_test.py                       # 测试示例
 │
-└── tests/                             # 测试代码
-    ├── unit/                          # 单元测试
-    └── integration/                   # 集成测试
+└── tests/                              # 测试代码
+    ├── unit/                           # 单元测试
+    │   ├── test_trading_tool.py
+    │   ├── test_portfolio_tool.py
+    │   ├── test_risk_engine.py
+    │   └── ...                         # 其他单元测试
+    └── test_enhanced_agent.py          # 集成测试
 ```
 
 ## 🔧 快速开始
@@ -154,7 +228,7 @@ ssh -i /path/to/key.pem ecs-user@8.222.49.26
 
 # 部署更新
 cd ~/lacopro
-./deploy_complete_features.sh
+./scripts/deploy/deploy_complete_features.sh
 
 # 检查服务
 sudo systemctl status lacopro-trading
