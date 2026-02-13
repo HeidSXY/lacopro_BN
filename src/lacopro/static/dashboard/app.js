@@ -20,6 +20,9 @@
         bootLoader: null,
         isBooting: true,
         lastPointer: null,
+        chainRenderScheduled: false,
+        realRefreshScheduled: false,
+        realRefreshInFlight: false,
     };
 
     const I18N = {
@@ -392,38 +395,172 @@
         return current;
     }
 
-    async function fetchJSON(url) {
-        const response = await fetch(url, { cache: 'no-store' });
-        if (!response.ok) {
-            throw new Error(`${t('error.load_failed')}: ${url} (${response.status})`);
+    async function fetchJSON(url, options = {}) {
+        const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 4500;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
+            if (!response.ok) {
+                throw new Error(`${t('error.load_failed')}: ${url} (${response.status})`);
+            }
+            return response.json();
+        } catch (error) {
+            if (error && error.name === 'AbortError') {
+                throw new Error(`${t('error.load_failed')}: ${url} (timeout)`);
+            }
+            throw error;
+        } finally {
+            clearTimeout(timeoutId);
         }
-        return response.json();
     }
 
     async function loadDashboard() {
+        updateBootStatus('Synchronizing live telemetry...');
+        const summaryPromise = loadSummary({ fast: true });
+        Promise.race([summaryPromise.catch(() => null), delay(1800)])
+            .finally(() => {
+                Promise.race([settleTranslations(), delay(1200)])
+                    .catch(() => {})
+                    .finally(() => completeBoot());
+            });
+
+        loadTimeline({ fast: true });
+        loadPerformance({ fast: true });
+        loadChain({ fast: true });
+        scheduleRealRefresh();
+    }
+
+    async function loadSummary(options = {}) {
+        const { fast = true, timeoutMs = 4500, silent = false } = options;
         try {
-            updateBootStatus('Synchronizing live telemetry...');
-            const [summary, timeline, performance, chain] = await Promise.all([
-                fetchJSON('/api/dashboard/summary'),
-                fetchJSON('/api/dashboard/timeline?limit=25'),
-                fetchJSON('/api/dashboard/performance?limit=240'),
-                fetchJSON('/api/dashboard/chain'),
-            ]);
+            const url = `/api/dashboard/summary?lite=1&fast=${fast ? 1 : 0}`;
+            const summary = await fetchJSON(url, { timeoutMs });
             state.summary = summary;
-            state.timeline = timeline;
-            state.performance = performance;
-            state.chain = chain;
-            updateBootStatus('Rendering intelligence feed...');
-            renderAll();
-            updateBootStatus('Calibrating translation matrix...');
-            Promise.race([settleTranslations(), delay(1500)])
-                .catch(() => {})
-                .finally(() => completeBoot());
+            if (summary?.latest_plan?.chain) {
+                state.chain = summary.latest_plan.chain;
+            }
+            renderMetrics();
+            renderMeta();
+            renderLatestInsight();
+            renderCharts();
+            renderChainConsole();
+            queueChainRender();
+            if (!state.timeline.length && summary?.latest_plan) {
+                state.timeline = [summary.latest_plan];
+                renderTimeline();
+            }
+            if (!silent) {
+                updateBootStatus('Rendering intelligence feed...');
+            }
+            return summary;
         } catch (error) {
-            console.error(error);
-            renderError(error);
-            updateBootStatus('Data stream interrupted.');
-            completeBoot(true);
+            if (!silent) {
+                console.error(error);
+                renderError(error);
+                updateBootStatus('Data stream interrupted.');
+            } else {
+                console.warn(error);
+            }
+            return null;
+        }
+    }
+
+    async function loadTimeline(options = {}) {
+        const { fast = true, timeoutMs = 4500, silent = false, limit } = options;
+        try {
+            const safeLimit = Number.isFinite(limit) ? limit : fast ? 8 : 20;
+            const url = `/api/dashboard/timeline?limit=${safeLimit}&lite=1&fast=${fast ? 1 : 0}`;
+            const timeline = await fetchJSON(url, { timeoutMs });
+            state.timeline = Array.isArray(timeline) ? timeline : [];
+            renderTimeline();
+            renderChainConsole();
+            renderLatestInsight();
+        } catch (error) {
+            if (!silent) {
+                console.warn(error);
+            }
+            if (!state.timeline.length && state.summary?.latest_plan) {
+                state.timeline = [state.summary.latest_plan];
+                renderTimeline();
+            }
+        }
+    }
+
+    async function loadPerformance(options = {}) {
+        const { fast = true, timeoutMs = 5000, silent = false, limit } = options;
+        try {
+            const safeLimit = Number.isFinite(limit) ? limit : 120;
+            const url = `/api/dashboard/performance?limit=${safeLimit}&lite=1&fast=${fast ? 1 : 0}`;
+            const performance = await fetchJSON(url, { timeoutMs });
+            state.performance = performance || { equity_curve: [], trades: [], alerts: [] };
+            renderCharts();
+        } catch (error) {
+            if (!silent) {
+                console.warn(error);
+            }
+            if (!state.performance) {
+                state.performance = { equity_curve: [], trades: [], alerts: [] };
+            }
+            renderCharts();
+        }
+    }
+
+    async function loadChain(options = {}) {
+        const { fast = true, timeoutMs = 4000, silent = false } = options;
+        if (state.chain?.nodes?.length) {
+            queueChainRender();
+            return;
+        }
+        try {
+            const url = `/api/dashboard/chain?lite=1&fast=${fast ? 1 : 0}`;
+            const chain = await fetchJSON(url, { timeoutMs });
+            state.chain = chain;
+            renderChainConsole();
+            queueChainRender();
+        } catch (error) {
+            if (!silent) {
+                console.warn(error);
+            }
+        }
+    }
+
+    function scheduleRealRefresh(delayMs = 2600) {
+        if (state.realRefreshScheduled || state.realRefreshInFlight) return;
+        state.realRefreshScheduled = true;
+        setTimeout(() => {
+            state.realRefreshScheduled = false;
+            refreshRealData();
+        }, delayMs);
+    }
+
+    async function refreshRealData() {
+        if (state.realRefreshInFlight) return;
+        state.realRefreshInFlight = true;
+        try {
+            await Promise.allSettled([
+                loadSummary({ fast: false, timeoutMs: 8000, silent: true }),
+                loadTimeline({ fast: false, timeoutMs: 8000, silent: true }),
+                loadPerformance({ fast: false, timeoutMs: 9000, silent: true }),
+                loadChain({ fast: false, timeoutMs: 7000, silent: true }),
+            ]);
+        } finally {
+            state.realRefreshInFlight = false;
+        }
+    }
+
+    function queueChainRender() {
+        if (state.chainRenderScheduled) return;
+        state.chainRenderScheduled = true;
+        const run = () => {
+            state.chainRenderScheduled = false;
+            renderChainConsole();
+            renderChain();
+        };
+        if (window.requestIdleCallback) {
+            window.requestIdleCallback(run, { timeout: 1200 });
+        } else {
+            setTimeout(run, 60);
         }
     }
 
@@ -1003,8 +1140,8 @@
 
     function renderLatestInsight() {
         const container = document.getElementById('latest-insight');
-        if (!container || !state.summary || !state.summary.latest_plan) return;
-        const plan = state.summary.latest_plan;
+        const plan = state.summary?.latest_plan || state.timeline?.[0];
+        if (!container || !plan) return;
         const badgeClass = badgeByAction(plan.decision?.action);
         setPlainText('#latest-action', (plan.decision?.action || 'UNKNOWN').toUpperCase());
         const actionBadge = document.getElementById('latest-action');
@@ -1346,7 +1483,34 @@
         if (state.animationFrame) cancelAnimationFrame(state.animationFrame);
         if (state.renderer) {
             state.renderer.dispose();
-            container.innerHTML = '';
+            state.renderer = null;
+        }
+        if (state.chainPointerHandler) {
+            container.removeEventListener('mousemove', state.chainPointerHandler);
+        }
+        if (state.chainLeaveHandler) {
+            container.removeEventListener('mouseleave', state.chainLeaveHandler);
+        }
+        state.chainPointerHandler = null;
+        state.chainLeaveHandler = null;
+        state.scene = null;
+        state.camera = null;
+        state.meshes = [];
+        state.tooltip = null;
+        state.tooltipPositioner = null;
+        state.lastPointer = null;
+        container.innerHTML = '';
+
+        const chain = state.chain || { nodes: [], links: [] };
+        const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
+        const links = Array.isArray(chain.links) ? chain.links : [];
+
+        if (nodes.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'scene-empty';
+            empty.textContent = t('chain.empty');
+            container.appendChild(empty);
+            return;
         }
 
         const tooltip = document.createElement('div');
@@ -1369,17 +1533,6 @@
         const pointLight = new THREE.PointLight(0x6fffe9, 1.4, 200);
         pointLight.position.set(12, 10, 16);
         scene.add(pointLight);
-
-        const chain = state.chain || { nodes: [], links: [] };
-        const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
-        const links = Array.isArray(chain.links) ? chain.links : [];
-
-        if (nodes.length === 0) {
-            const empty = document.createElement('div');
-            empty.className = 'scene-empty';
-            empty.textContent = t('chain.empty');
-            container.appendChild(empty);
-        }
 
         const meshes = [];
         const nodeMap = new Map();

@@ -29,7 +29,7 @@ async def start_live_trading():
     """启动实盘交易系统"""
     
     configure_logging("INFO")
-    logger.info("live_trading.start", mode="REAL")
+    logger.info("system.start", version="2.0.0-portfolio", mode="EVENT_DRIVEN")
     
     settings = get_settings()
     database = Database()
@@ -172,4 +172,4 @@ async def start_live_trading():
         logger.info("live_trading.stopped")
 
 if __name__ == "__main__":
-    asyncio.run(start_live_trading())
+    asyncio.run(main())

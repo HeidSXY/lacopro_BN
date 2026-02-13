@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import DatabaseError, OperationalError
 
 from lacopro.memory.models import (
     PortfolioSnapshotRecord,
@@ -21,6 +24,14 @@ from lacopro.memory.models import (
 from lacopro.memory.store import Database
 
 Timestamp = str
+
+LITE_SUMMARY_SAMPLE = 120
+LITE_TIMELINE_LIMIT = 12
+LITE_PERFORMANCE_LIMIT = 120
+LITE_QUERY_TIMEOUT = 2.0
+CACHE_TTL_SECONDS = 4.0
+
+_DASHBOARD_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:
@@ -34,6 +45,125 @@ def _safe_float(value: Any) -> float:
         return float(value)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _cache_get(key: str) -> Tuple[Optional[Any], bool]:
+    entry = _DASHBOARD_CACHE.get(key)
+    if not entry:
+        return None, False
+    value = entry.get("value")
+    expires_at = entry.get("expires_at", 0.0)
+    return value, expires_at > time.monotonic()
+
+
+def _cache_set(key: str, value: Any, ttl: float = CACHE_TTL_SECONDS) -> None:
+    _DASHBOARD_CACHE[key] = {
+        "value": value,
+        "expires_at": time.monotonic() + ttl,
+    }
+
+
+async def _exec_with_timeout(session: Any, stmt: Any, timeout: Optional[float]) -> Any:
+    if timeout is None:
+        return await session.exec(stmt)
+    return await asyncio.wait_for(session.exec(stmt), timeout)
+
+
+def _trim_list(values: Optional[List[Any]], limit: int) -> List[Any]:
+    if not values:
+        return []
+    return list(values)[:limit]
+
+
+def _trim_text(value: Any, limit: int = 240) -> Any:
+    if not isinstance(value, str):
+        return value
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 3)].rstrip() + "..."
+
+
+def _lite_step(step: Any) -> Dict[str, Any]:
+    if not isinstance(step, dict):
+        return {"summary": _trim_text(str(step))}
+    keep_keys = ("summary", "thought", "content", "name", "title", "status", "tool", "action", "result")
+    trimmed = {}
+    for key in keep_keys:
+        value = step.get(key)
+        if value is None:
+            continue
+        trimmed[key] = _trim_text(value) if isinstance(value, str) else value
+    return trimmed
+
+
+def _lite_tool(tool: Any) -> Dict[str, Any]:
+    if not isinstance(tool, dict):
+        return {"name": _trim_text(str(tool))}
+    keep_keys = ("name", "tool_name", "tool", "label", "status", "result")
+    trimmed = {}
+    for key in keep_keys:
+        value = tool.get(key)
+        if value is None:
+            continue
+        trimmed[key] = _trim_text(value) if isinstance(value, str) else value
+    return trimmed
+
+
+def _extract_metadata_lite(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    lite: Dict[str, Any] = {}
+    observation = metadata.get("observation_summary") or metadata.get("observation")
+    if observation:
+        if not isinstance(observation, str):
+            observation = str(observation)
+        lite["observation_summary"] = _trim_text(observation, 260)
+    risk_level = metadata.get("risk_level")
+    if risk_level:
+        lite["risk_level"] = risk_level
+    rounds = metadata.get("reasoning_rounds") or metadata.get("rounds")
+    if rounds:
+        lite["reasoning_rounds"] = rounds
+    reasoning = metadata.get("reasoning_trace") or metadata.get("reasoning_steps")
+    if isinstance(reasoning, list):
+        lite["reasoning_trace"] = [_lite_step(step) for step in _trim_list(reasoning, 2)]
+    tools = metadata.get("tool_calls") or metadata.get("tools")
+    if isinstance(tools, list):
+        lite["tool_calls"] = [_lite_tool(tool) for tool in _trim_list(tools, 2)]
+    decision = metadata.get("decision")
+    if decision:
+        lite["decision"] = decision
+    return lite
+
+
+def _empty_summary(*, lite: bool, fallback: bool = True) -> Dict[str, Any]:
+    return {
+        "meta": {
+            "generated_at": _iso(datetime.utcnow()),
+            "mode": "lite" if lite else "full",
+            "fallback": fallback,
+        },
+        "totals": {
+            "decisions": 0,
+            "trade_decisions": 0,
+            "hold_decisions": 0,
+            "executed_trades": 0,
+            "risk_alerts": 0,
+        },
+        "confidence": {
+            "average": 0.0,
+            "samples": 0,
+        },
+        "latest_plan": None,
+        "portfolio": {
+            "total_equity": None,
+            "cash_balance": None,
+            "positions": None,
+            "captured_at": None,
+        },
+        "models": {
+            "favorite": None,
+            "distribution": {},
+        },
+    }
 
 
 def _extract_chain(plan_payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -125,6 +255,44 @@ def _extract_chain(plan_payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _parse_plan_lite(record: TradingPlanRecord, *, include_chain: bool = False) -> Dict[str, Any]:
+    payload = record.plan or {}
+    raw_metadata = payload.get("metadata") or {}
+    trades = _trim_list(payload.get("trades") or [], 2)
+    steps = _trim_list(payload.get("steps") or [], 2)
+    metadata = _extract_metadata_lite(raw_metadata)
+    decision = raw_metadata.get("decision") or {}
+    summary = _trim_text(payload.get("summary") or record.summary, 320)
+
+    chain_payload = {
+        "summary": summary,
+        "trades": trades,
+        "steps": steps,
+        "metadata": metadata,
+    }
+
+    return {
+        "id": record.id,
+        "created_at": _iso(record.created_at),
+        "summary": summary,
+        "trades": trades,
+        "steps": steps,
+        "metadata": metadata,
+        "decision": {
+            "action": decision.get("action") or ("TRADE" if trades else "HOLD"),
+            "symbol": decision.get("symbol") or (trades[0].get("symbol") if trades else None),
+            "confidence": _safe_float(decision.get("confidence")),
+            "risk_level": decision.get("risk_level") or raw_metadata.get("risk_level"),
+        },
+        "llm": {
+            "provider": raw_metadata.get("llm_provider"),
+            "model": raw_metadata.get("llm_model"),
+            "rounds": raw_metadata.get("reasoning_rounds") or raw_metadata.get("rounds"),
+        },
+        "chain": _extract_chain(chain_payload) if include_chain else {"nodes": [], "links": []},
+    }
+
+
 def _parse_plan(record: TradingPlanRecord) -> Dict[str, Any]:
     payload = record.plan or {}
     trades = payload.get("trades") or []
@@ -153,35 +321,99 @@ def _parse_plan(record: TradingPlanRecord) -> Dict[str, Any]:
     }
 
 
-async def get_dashboard_summary(database: Database) -> Dict[str, Any]:
-    async with database.session() as session:
-        total_decisions = (
-            await session.exec(select(func.count(TradingPlanRecord.id)))
-        ).scalar_one()
-        total_trades = (
-            await session.exec(select(func.count(TradeLog.id)))
-        ).scalar_one()
-        total_alerts = (
-            await session.exec(select(func.count(RiskAlertRecord.id)))
-        ).scalar_one()
+def _extract_plan_metrics(record: TradingPlanRecord) -> tuple[bool, float, Optional[str]]:
+    payload = record.plan or {}
+    trades = payload.get("trades") or []
+    metadata = payload.get("metadata") or {}
+    decision = metadata.get("decision") or {}
+    confidence = _safe_float(decision.get("confidence") or metadata.get("confidence"))
+    return bool(trades), confidence, metadata.get("llm_model")
 
-        latest_plan = (
-            await session.exec(
-                select(TradingPlanRecord).order_by(TradingPlanRecord.created_at.desc()).limit(1)
-            )
-        ).scalars().first()
 
-        latest_snapshot = (
-            await session.exec(
-                select(PortfolioSnapshotRecord).order_by(PortfolioSnapshotRecord.captured_at.desc()).limit(1)
-            )
-        ).scalars().first()
+async def get_dashboard_summary(
+    database: Database,
+    *,
+    lite: bool = False,
+    fast: bool = False,
+) -> Dict[str, Any]:
+    cache_key = f"summary:{'lite' if lite else 'full'}"
+    if lite:
+        cached, fresh = _cache_get(cache_key)
+        if fresh:
+            return cached
+        if fast:
+            return _empty_summary(lite=True, fallback=True)
 
-        plans_for_ratio = (
-            await session.exec(
-                select(TradingPlanRecord).order_by(TradingPlanRecord.created_at.desc()).limit(200)
-            )
-        ).scalars().all()
+    sample_limit = LITE_SUMMARY_SAMPLE if lite else 200
+    timeout = LITE_QUERY_TIMEOUT if lite else None
+    try:
+        async with database.session() as session:
+            if lite:
+                plans_for_ratio = (
+                    await _exec_with_timeout(
+                        session,
+                        select(TradingPlanRecord)
+                        .order_by(TradingPlanRecord.created_at.desc())
+                        .limit(sample_limit),
+                        timeout,
+                    )
+                ).scalars().all()
+                latest_plan = plans_for_ratio[0] if plans_for_ratio else None
+
+                latest_snapshot = (
+                    await _exec_with_timeout(
+                        session,
+                        select(PortfolioSnapshotRecord)
+                        .order_by(PortfolioSnapshotRecord.captured_at.desc())
+                        .limit(1),
+                        timeout,
+                    )
+                ).scalars().first()
+
+                total_decisions = len(plans_for_ratio)
+                total_trades = 0
+                total_alerts = 0
+            else:
+                total_decisions = (
+                    await _exec_with_timeout(session, select(func.count(TradingPlanRecord.id)), timeout)
+                ).scalar_one()
+                total_trades = (
+                    await _exec_with_timeout(session, select(func.count(TradeLog.id)), timeout)
+                ).scalar_one()
+                total_alerts = (
+                    await _exec_with_timeout(session, select(func.count(RiskAlertRecord.id)), timeout)
+                ).scalar_one()
+
+                latest_plan = (
+                    await _exec_with_timeout(
+                        session,
+                        select(TradingPlanRecord).order_by(TradingPlanRecord.created_at.desc()).limit(1),
+                        timeout,
+                    )
+                ).scalars().first()
+
+                latest_snapshot = (
+                    await _exec_with_timeout(
+                        session,
+                        select(PortfolioSnapshotRecord).order_by(PortfolioSnapshotRecord.captured_at.desc()).limit(1),
+                        timeout,
+                    )
+                ).scalars().first()
+
+                plans_for_ratio = (
+                    await _exec_with_timeout(
+                        session,
+                        select(TradingPlanRecord).order_by(TradingPlanRecord.created_at.desc()).limit(200),
+                        timeout,
+                    )
+                ).scalars().all()
+    except (OperationalError, DatabaseError, asyncio.TimeoutError):
+        if not lite:
+            raise
+        cached, _ = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+        return _empty_summary(lite=True, fallback=True)
 
     trade_decisions = 0
     hold_decisions = 0
@@ -189,15 +421,13 @@ async def get_dashboard_summary(database: Database) -> Dict[str, Any]:
     recent_models: List[str] = []
 
     for p in plans_for_ratio:
-        parsed = _parse_plan(p)
-        if parsed["trades"]:
+        has_trade, confidence, model = _extract_plan_metrics(p)
+        if has_trade:
             trade_decisions += 1
         else:
             hold_decisions += 1
-        conf = parsed["decision"].get("confidence") or 0.0
-        if conf:
-            confidence_values.append(conf)
-        model = parsed["llm"].get("model")
+        if confidence:
+            confidence_values.append(confidence)
         if model:
             recent_models.append(model)
 
@@ -205,9 +435,11 @@ async def get_dashboard_summary(database: Database) -> Dict[str, Any]:
     model_counter = Counter(recent_models)
     favorite_model = model_counter.most_common(1)[0][0] if model_counter else None
 
-    return {
+    summary = {
         "meta": {
             "generated_at": _iso(datetime.utcnow()),
+            "mode": "lite" if lite else "full",
+            "sample_size": len(plans_for_ratio) if lite else None,
         },
         "totals": {
             "decisions": int(total_decisions),
@@ -220,7 +452,11 @@ async def get_dashboard_summary(database: Database) -> Dict[str, Any]:
             "average": round(avg_confidence, 4),
             "samples": len(confidence_values),
         },
-        "latest_plan": _parse_plan(latest_plan) if latest_plan else None,
+        "latest_plan": _parse_plan_lite(latest_plan, include_chain=True)
+        if lite and latest_plan
+        else _parse_plan(latest_plan)
+        if latest_plan
+        else None,
         "portfolio": {
             "total_equity": latest_snapshot.total_equity if latest_snapshot else None,
             "cash_balance": latest_snapshot.cash_balance if latest_snapshot else None,
@@ -232,41 +468,101 @@ async def get_dashboard_summary(database: Database) -> Dict[str, Any]:
             "distribution": dict(model_counter),
         },
     }
+    if lite:
+        _cache_set(cache_key, summary)
+    return summary
 
 
-async def get_decision_timeline(database: Database, limit: int = 20) -> List[Dict[str, Any]]:
-    limit = max(1, min(limit, 200))
-    async with database.session() as session:
-        records = (
-            await session.exec(
-                select(TradingPlanRecord).order_by(TradingPlanRecord.created_at.desc()).limit(limit)
-            )
-        ).scalars().all()
-    return [_parse_plan(r) for r in records]
+async def get_decision_timeline(
+    database: Database,
+    limit: int = 20,
+    *,
+    lite: bool = False,
+    fast: bool = False,
+) -> List[Dict[str, Any]]:
+    max_limit = LITE_TIMELINE_LIMIT if lite else 200
+    limit = max(1, min(limit, max_limit))
+    cache_key = f"timeline:{'lite' if lite else 'full'}:{limit}"
+    if lite:
+        cached, fresh = _cache_get(cache_key)
+        if fresh:
+            return cached
+        if fast:
+            return []
+    try:
+        async with database.session() as session:
+            timeout = LITE_QUERY_TIMEOUT if lite else None
+            records = (
+                await _exec_with_timeout(
+                    session,
+                    select(TradingPlanRecord).order_by(TradingPlanRecord.created_at.desc()).limit(limit),
+                    timeout,
+                )
+            ).scalars().all()
+    except (OperationalError, DatabaseError, asyncio.TimeoutError):
+        if not lite:
+            raise
+        cached, _ = _cache_get(cache_key)
+        return cached or []
+    timeline = [_parse_plan_lite(r) if lite else _parse_plan(r) for r in records]
+    if lite:
+        _cache_set(cache_key, timeline)
+    return timeline
 
 
-async def get_performance_series(database: Database, limit: int = 200) -> Dict[str, Any]:
-    limit = max(10, min(limit, 1000))
-    async with database.session() as session:
-        snapshots = (
-            await session.exec(
-                select(PortfolioSnapshotRecord)
-                .order_by(PortfolioSnapshotRecord.captured_at.desc())
-                .limit(limit)
-            )
-        ).scalars().all()
+async def get_performance_series(
+    database: Database,
+    limit: int = 200,
+    *,
+    lite: bool = False,
+    fast: bool = False,
+) -> Dict[str, Any]:
+    max_limit = LITE_PERFORMANCE_LIMIT if lite else 1000
+    limit = max(10, min(limit, max_limit))
+    cache_key = f"performance:{'lite' if lite else 'full'}:{limit}"
+    if lite:
+        cached, fresh = _cache_get(cache_key)
+        if fresh:
+            return cached
+        if fast:
+            return {"equity_curve": [], "trades": [], "alerts": []}
+    try:
+        async with database.session() as session:
+            timeout = LITE_QUERY_TIMEOUT if lite else None
+            snapshots = (
+                await _exec_with_timeout(
+                    session,
+                    select(PortfolioSnapshotRecord)
+                    .order_by(PortfolioSnapshotRecord.captured_at.desc())
+                    .limit(limit),
+                    timeout,
+                )
+            ).scalars().all()
 
-        trades = (
-            await session.exec(
-                select(TradeLog).order_by(TradeLog.executed_at.desc()).limit(limit)
-            )
-        ).scalars().all()
+            trades: List[TradeLog] = []
+            if not lite:
+                trades = (
+                    await _exec_with_timeout(
+                        session,
+                        select(TradeLog).order_by(TradeLog.executed_at.desc()).limit(limit),
+                        timeout,
+                    )
+                ).scalars().all()
 
-        alerts = (
-            await session.exec(
-                select(RiskAlertRecord).order_by(RiskAlertRecord.created_at.desc()).limit(limit)
-            )
-        ).scalars().all()
+            alerts: List[RiskAlertRecord] = []
+            if not lite:
+                alerts = (
+                    await _exec_with_timeout(
+                        session,
+                        select(RiskAlertRecord).order_by(RiskAlertRecord.created_at.desc()).limit(limit),
+                        timeout,
+                    )
+                ).scalars().all()
+    except (OperationalError, DatabaseError, asyncio.TimeoutError):
+        if not lite:
+            raise
+        cached, _ = _cache_get(cache_key)
+        return cached or {"equity_curve": [], "trades": [], "alerts": []}
 
     equity_curve = [
         {
@@ -300,23 +596,50 @@ async def get_performance_series(database: Database, limit: int = 200) -> Dict[s
         for a in alerts
     ]
 
-    return {
+    series = {
         "equity_curve": equity_curve,
         "trades": trade_points,
         "alerts": alert_points,
     }
+    if lite:
+        _cache_set(cache_key, series)
+    return series
 
 
-async def get_chain_snapshot(database: Database) -> Optional[Dict[str, Any]]:
-    async with database.session() as session:
-        record = (
-            await session.exec(
-                select(TradingPlanRecord).order_by(TradingPlanRecord.created_at.desc()).limit(1)
-            )
-        ).scalars().first()
+async def get_chain_snapshot(
+    database: Database,
+    *,
+    lite: bool = False,
+    fast: bool = False,
+) -> Optional[Dict[str, Any]]:
+    cache_key = f"chain:{'lite' if lite else 'full'}"
+    if lite:
+        cached, fresh = _cache_get(cache_key)
+        if fresh:
+            return cached
+        if fast:
+            return None
+    try:
+        async with database.session() as session:
+            timeout = LITE_QUERY_TIMEOUT if lite else None
+            record = (
+                await _exec_with_timeout(
+                    session,
+                    select(TradingPlanRecord).order_by(TradingPlanRecord.created_at.desc()).limit(1),
+                    timeout,
+                )
+            ).scalars().first()
+    except (OperationalError, DatabaseError, asyncio.TimeoutError):
+        if not lite:
+            raise
+        cached, _ = _cache_get(cache_key)
+        return cached
     if not record:
         return None
-    return _parse_plan(record)["chain"]
+    chain = _parse_plan_lite(record, include_chain=True)["chain"] if lite else _parse_plan(record)["chain"]
+    if lite:
+        _cache_set(cache_key, chain)
+    return chain
 
 
 __all__ = [

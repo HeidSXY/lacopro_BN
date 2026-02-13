@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Optional
 
@@ -28,6 +29,17 @@ def create_app(
     app.include_router(alerts, prefix="/api")
     app.include_router(commands, prefix="/api")
     app.include_router(dashboard, prefix="/api")
+
+    @app.on_event("startup")
+    async def _init_db() -> None:
+        db = getattr(app.state, "database", None)
+        if db is None:
+            db = Database()
+            app.state.database = db
+        try:
+            await db.init_db()
+        except Exception as exc:
+            logging.getLogger(__name__).warning("api.init_db_failed", exc_info=exc)
 
     static_root = Path(__file__).resolve().parent.parent / "static"
     dashboard_dir = static_root / "dashboard"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime
+import logging
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -48,6 +49,25 @@ class Database:
             await conn.exec_driver_sql("PRAGMA journal_mode=WAL;")
             await conn.exec_driver_sql("PRAGMA synchronous=NORMAL;")
             await conn.exec_driver_sql("PRAGMA busy_timeout=30000;")  # 30秒busy_timeout
+            try:
+                await conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS idx_trading_plans_created_at "
+                    "ON trading_plans (created_at);"
+                )
+                await conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS idx_risk_alerts_created_at "
+                    "ON risk_alerts (created_at);"
+                )
+                await conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS idx_trade_logs_executed_at "
+                    "ON trade_logs (executed_at);"
+                )
+                await conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS idx_portfolio_snapshots_captured_at "
+                    "ON portfolio_snapshots (captured_at);"
+                )
+            except Exception as exc:
+                logging.getLogger(__name__).warning("db.index_init_failed", exc_info=exc)
 
     async def log_trade(
         self,
